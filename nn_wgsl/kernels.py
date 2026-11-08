@@ -7,23 +7,28 @@
 - mean: a per-tile, per-channel mean over the spatial axes.
 
 Every kernel binds its destination at 0, its inputs from 1, and the program's `Run` uniform at 15.
-Tensors are NCHW f32; a tile's elements are contiguous, and a tensor's tile stride is its own
-element count (which is at most its buffer's bytes_per_tile / 4).
+Tensors are NCHW, stored as f32 or f16 (`DType`); a tile's elements are contiguous, and a tensor's
+tile stride is its own element count (its bytes are at most its buffer's bytes_per_tile).
+Expressions always evaluate in f32: f16 tensors are widened on load and narrowed on store.
+Kernels that use f16 need `enable f16;` in front, which the emitter adds.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 
+DType = Literal["f32", "f16"]
 RUN = "struct Run { count: u32 }\n@group(0) @binding(15) var<uniform> run: Run;"
 MAX_GROUPS = 65535
 CONV_THREADS = 64
 GATHER_THREADS = 256
 MEAN_THREADS = 256
 MEAN_WORKGROUP_BYTES = MEAN_THREADS * 4
+NUMPY = {"f32": "<f4", "f16": "<f2"}
 
 
 def ceil_div(a: int, b: int) -> int:
@@ -71,12 +76,13 @@ class Expr:
     root: str
 
 
-def gather_kernel(expr: Expr, elems: int) -> tuple[str, list[int]]:
+def gather_kernel(expr: Expr, elems: int, dst: DType = "f32") -> tuple[str, list[int]]:
     """dst[tile, i] = root(tile, i) for every element of a tile of `elems` elements."""
     gx, gy = _groups(ceil_div(elems, GATHER_THREADS))
+    value = f"{expr.root}(tile, i)"
     code = "\n".join([
         RUN,
-        "@group(0) @binding(0) var<storage, read_write> dst: array<f32>;",
+        f"@group(0) @binding(0) var<storage, read_write> dst: array<{dst}>;",
         *expr.decls, *expr.fns,
         f"@compute @workgroup_size({GATHER_THREADS})",
         "fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {",
@@ -84,7 +90,7 @@ def gather_kernel(expr: Expr, elems: int) -> tuple[str, list[int]]:
         "  if (tile >= run.count) { return; }",
         f"  let i = (wid.y * {gx}u + wid.x) * {GATHER_THREADS}u + li;",
         f"  if (i >= {elems}u) {{ return; }}",
-        f"  dst[tile * {elems}u + i] = {expr.root}(tile, i);",
+        f"  dst[tile * {elems}u + i] = {value if dst == 'f32' else f'{dst}({value})'};",
         "}", ""])
     return code, [gx, gy, 1]
 
@@ -128,10 +134,15 @@ class ConvSpec:
     d2s: tuple[int, str] | None        # DepthToSpace (blocksize, mode) applied on the store
     px: int                            # output pixels along x per invocation; divides out width
     cb: int                            # output channels per workgroup; a multiple of 4
+    srcs: tuple[DType, ...] = ()       # storage type of each segment; f32 for all when empty
+    dst: DType = "f32"                 # storage type of the output
+    wts: DType = "f32"                 # storage type of the weights; the bias is always f32
 
 
-def conv_weights(w: np.ndarray, b: np.ndarray | None, cb: int) -> tuple[np.ndarray, np.ndarray]:
-    """Weights as [cout block][cin][ky*k+kx][cb] and bias as [cout block][cb], zero-padded, f32."""
+def conv_weights(w: np.ndarray, b: np.ndarray | None, cb: int,
+                 wts: DType = "f32") -> tuple[np.ndarray, np.ndarray]:
+    """Weights as [cout block][cin][ky*k+kx][cb] in `wts`, and bias as [cout block][cb] in f32,
+    zero-padded, little-endian."""
     cout, cin, kh, kw = w.shape
     n = ceil_div(cout, cb)
     wp = np.zeros((n * cb, cin, kh, kw), np.float32)
@@ -140,13 +151,14 @@ def conv_weights(w: np.ndarray, b: np.ndarray | None, cb: int) -> tuple[np.ndarr
     if b is not None:
         bp[:cout] = b
     arranged = wp.reshape(n, cb, cin, kh * kw).transpose(0, 2, 3, 1)
-    return np.ascontiguousarray(arranged, "<f4"), np.ascontiguousarray(bp, "<f4")
+    return np.ascontiguousarray(arranged, NUMPY[wts]), np.ascontiguousarray(bp, "<f4")
 
 
 def conv_kernel(s: ConvSpec) -> tuple[str, list[int]]:
     """One invocation computes px output pixels of one row for cb output channels (cb/4 vec4
     accumulators each). A workgroup shares one block of output channels, so its weight reads are
-    uniform. Row and column padding checks are emitted only where an edge can reach them."""
+    uniform. Row and column padding checks are emitted only where an edge can reach them.
+    Accumulation is f32: f16 loads and weights are widened, and an f16 result narrowed on store."""
     h, w = s.in_hw
     ho, wo = s.out_hw
     k, st, (ph, pw), px = s.k, s.stride, s.pads, s.px
@@ -155,13 +167,14 @@ def conv_kernel(s: ConvSpec) -> tuple[str, list[int]]:
     xb = wo // px
     npb = ho * xb
     nv = (px - 1) * st + k
-    if px * xb != wo or s.cb % 4:
+    nb = len(s.segments)
+    srcs = s.srcs or ("f32",) * nb
+    if px * xb != wo or s.cb % 4 or len(srcs) != nb:
         raise ValueError(f"bad conv blocking {s}")
     groups = ceil_div(npb, CONV_THREADS)
-    nb = len(s.segments)
-    L = [RUN, "@group(0) @binding(0) var<storage, read_write> dst: array<f32>;"]
-    L += [f"@group(0) @binding({i + 1}) var<storage, read> src{i}: array<f32>;" for i in range(nb)]
-    L += [f"@group(0) @binding({nb + 1}) var<storage, read> wts: array<vec4<f32>>;",
+    L = [RUN, f"@group(0) @binding(0) var<storage, read_write> dst: array<{s.dst}>;"]
+    L += [f"@group(0) @binding({i + 1}) var<storage, read> src{i}: array<{t}>;" for i, t in enumerate(srcs)]
+    L += [f"@group(0) @binding({nb + 1}) var<storage, read> wts: array<vec4<{s.wts}>>;",
           f"@group(0) @binding({nb + 2}) var<storage, read> bias: array<vec4<f32>>;",
           f"@compute @workgroup_size({CONV_THREADS})",
           "fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {",
@@ -218,10 +231,12 @@ def conv_kernel(s: ConvSpec) -> tuple[str, list[int]]:
             L.append(f"      let rb = cb + ry{ky};")
             for j in range(nv):
                 load = f"src{i}[rb + cx{j}]"
+                load = load if srcs[i] == "f32" else f"f32({load})"
                 L.append(f"      let v{j} = select(0.0, {load}, {cols[j]});" if cols[j] else f"      let v{j} = {load};")
             for kx in range(k):
                 for j in range(cb4):
-                    L.append(f"      let w{kx}_{j} = wts[wb + {(ky * k + kx) * cb4 + j}u];")
+                    wt = f"wts[wb + {(ky * k + kx) * cb4 + j}u]"
+                    L.append(f"      let w{kx}_{j} = {wt if s.wts == 'f32' else f'vec4f({wt})'};")
                     for p in range(px):
                         L.append(f"      a{p}_{j} = fma(w{kx}_{j}, vec4f(v{p * st + kx}), a{p}_{j});")
             L.append("    }")
@@ -235,7 +250,8 @@ def conv_kernel(s: ConvSpec) -> tuple[str, list[int]]:
     for p in range(px):
         for j in range(cb4):
             a = f"a{p}_{j}"
-            L.append(f"  let o{p}_{j} = {'max(' + a + ', vec4f(0.0))' if s.relu else a};")
+            o = f"max({a}, vec4f(0.0))" if s.relu else a
+            L.append(f"  let o{p}_{j} = {o if s.dst == 'f32' else f'vec4h({o})'};")
     for j in range(cb4):
         for q in range(4):
             local = j * 4 + q

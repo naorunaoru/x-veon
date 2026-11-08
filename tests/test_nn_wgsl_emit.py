@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""nn_wgsl.emit: generated fp32 programs compute what ONNX Runtime computes on CPU."""
+"""nn_wgsl.emit: generated fp32 and fp16 programs compute what ONNX Runtime computes on CPU."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -40,13 +42,18 @@ INT64_MAX = 2**63 - 1
 MiB = 1 << 20
 
 
-def within_tolerance(ref: np.ndarray, got: np.ndarray) -> tuple[bool, float, float]:
-    """Per tile: max|d| <= 1e-4 * max|ref| + 1e-7. Returns (ok, worst max|d|, its tile's scale)."""
+def tolerance(scale: float, precision: str) -> float:
+    """Per tile: fp32 1e-4 * max|ref| + 1e-7; fp16 2e-2 * max|ref| (provisional)."""
+    return 1e-4 * scale + 1e-7 if precision == "fp32" else 2e-2 * scale
+
+
+def within_tolerance(ref: np.ndarray, got: np.ndarray, precision: str = "fp32") -> tuple[bool, float, float]:
+    """Per tile: finite, and max|d| <= tolerance(max|ref|). Returns (ok, worst max|d|, its tile's scale)."""
     ok, worst, worst_scale = True, 0.0, 0.0
     for r, g in zip(ref, got):
         diff = float(np.max(np.abs(r.astype(np.float64) - g.astype(np.float64))))
         scale = float(np.max(np.abs(r)))
-        if not np.isfinite(g).all() or diff > 1e-4 * scale + 1e-7:
+        if not np.isfinite(g).all() or diff > tolerance(scale, precision):
             ok = False
         if diff >= worst:
             worst, worst_scale = diff, scale
@@ -113,17 +120,30 @@ def ort_run(path: Path, x: np.ndarray) -> np.ndarray:
     return out
 
 
-def model_input(cfa_type: str) -> np.ndarray:
-    """export_onnx.verify_tiles(288) as the five-channel model input: a tile, a clipped tile, an all-zero tile."""
+def model_input(cfa_type: str, mosaic: np.ndarray | None = None) -> np.ndarray:
+    """The five-channel model input for `mosaic` [n, 1, 288, 288]; by default export_onnx.verify_tiles(288):
+    a tile, a clipped tile, an all-zero tile."""
     import torch
 
     from cfa import CFA_REGISTRY, make_channel_masks, make_model_input
     from export_onnx import verify_tiles
 
-    tiles = verify_tiles(288)
+    tiles = torch.cat(list(verify_tiles(288).values())) if mosaic is None else torch.from_numpy(mosaic)
     masks = make_channel_masks(288, 288, CFA_REGISTRY[cfa_type])
-    x: np.ndarray = make_model_input(torch.cat(list(tiles.values())), masks).numpy()
+    x: np.ndarray = make_model_input(tiles, masks).numpy()
     return np.ascontiguousarray(x, np.float32)
+
+
+@functools.cache
+def built(path: Path, key: str, precision: str) -> tuple[dict[str, Any], bytes]:
+    return build_program(load_graph(path), key, precision)  # type: ignore[arg-type]
+
+
+def binding_type(code: str, binding: int) -> str:
+    """The element type of storage binding `binding` in a kernel: "f32" for array<f32>."""
+    m = re.search(rf"@binding\({binding}\) var<storage, [a-z_]+> \w+: array<(\w+)>;", code)
+    assert m is not None, f"no storage binding {binding}"
+    return m.group(1)
 
 
 class ProgramTests(unittest.TestCase):
@@ -136,6 +156,11 @@ class ProgramTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.xtrans = build_program(load_graph(XTRANS), "xtrans_w16_base", "fp32")
         cls.bayer = build_program(load_graph(BAYER), "bayer_w16_base", "fp32")
+
+    @staticmethod
+    def fp16() -> list[tuple[tuple[dict[str, Any], bytes], str]]:
+        return [(built(XTRANS, "xtrans_w16_base", "fp16"), "xtrans_w16_base"),
+                (built(BAYER, "bayer_w16_base", "fp16"), "bayer_w16_base")]
 
     def test_activation_budget(self) -> None:
         program, _ = self.xtrans
@@ -170,18 +195,62 @@ class ProgramTests(unittest.TestCase):
             for kernel in program["kernels"]:
                 self.assertNotIn("enable f16", kernel["code"], kernel["name"])
 
-    def test_fp16_not_yet(self) -> None:
-        with self.assertRaises(NotImplementedError):
-            build_program(load_graph(XTRANS), "xtrans_w16_base", "fp16")
+    def test_unknown_precision(self) -> None:
+        with self.assertRaises(ValueError):
+            build_program(load_graph(XTRANS), "xtrans_w16_base", "bf16")  # type: ignore[arg-type]
+
+    def test_fp16_program(self) -> None:
+        fp32 = {"xtrans_w16_base": self.xtrans, "bayer_w16_base": self.bayer}
+        for (program, weights), key in self.fp16():
+            with self.subTest(key=key):
+                self.assertEqual(program["precision"], "fp16")
+                self.assertEqual(program["requires"], ["shader-f16"])
+                self.assertEqual(program["weights"]["file"], f"{key}.fp16.weights.bin")
+                for kernel in program["kernels"]:
+                    self.assertTrue(kernel["code"].startswith("enable f16;\n"), kernel["name"])
+                    if kernel["name"].startswith("conv"):
+                        self.assertIn("var<storage, read> wts: array<vec4<f16>>;", kernel["code"])
+                self.assertLess(len(weights), len(fp32[key][1]))
+                # The same steps and dispatches as fp32; only the storage types differ.
+                self.assertEqual([s["workgroups"] for s in program["steps"]],
+                                 [s["workgroups"] for s in fp32[key][0]["steps"]])
+                total = sum(b["bytes_per_tile"] for b in program["buffers"])
+                total32 = sum(b["bytes_per_tile"] for b in fp32[key][0]["buffers"])
+                print(f"\n  {key} fp16 activation bytes per tile: {total} ({total / MiB:.2f} MiB, "
+                      f"{len(program['buffers'])} buffers; fp32 {total32 / MiB:.2f} MiB); "
+                      f"weights {len(weights)} B", file=sys.stderr)
+                self.assertLess(total, total32)
+
+    def test_fp16_keeps_normalisation_f32(self) -> None:
+        """The mean, the kernels that read it (normalisation and tail) and the output: f32 storage only."""
+        for (program, _), key in self.fp16():
+            with self.subTest(key=key):
+                kernels = {k["name"]: k["code"] for k in program["kernels"]}
+                means = [s for s in program["steps"] if s["kernel"].startswith("mean_")]
+                self.assertEqual(len(means), 1)
+                mean_buffer = means[0]["bindings"][0]["buffer"]
+                readers = 0
+                for step in program["steps"]:
+                    code = kernels[step["kernel"]]
+                    for b in step["bindings"]:
+                        if b["buffer"] in (mean_buffer, "input", "output"):
+                            self.assertEqual(binding_type(code, b["binding"]), "f32",
+                                             f"{step['kernel']} binding {b['binding']} ({b['buffer']})")
+                        readers += b["buffer"] == mean_buffer and b["binding"] > 0
+                    if step["bindings"][0]["buffer"] not in (mean_buffer, "output"):
+                        self.assertEqual(binding_type(code, 0), "f16", step["kernel"])
+                self.assertEqual(readers, 2)   # the pack (normalisation) and the tail
 
     def test_program_is_well_formed(self) -> None:
-        for (program, weights), key in ((self.xtrans, "xtrans_w16_base"), (self.bayer, "bayer_w16_base")):
-            with self.subTest(key=key):
+        programs = [((self.xtrans, "xtrans_w16_base"), "fp32"), ((self.bayer, "bayer_w16_base"), "fp32")]
+        programs += [(p, "fp16") for p in self.fp16()]
+        for ((program, weights), key), precision in programs:
+            with self.subTest(key=key, precision=precision):
                 self.assertEqual((program["format"], program["format_version"]), (FORMAT, FORMAT_VERSION))
                 self.assertEqual(program["generator_version"], GENERATOR_VERSION)
                 self.assertEqual(program["model_key"], key)
                 self.assertEqual(program["io"], {"tile": 288, "in_channels": 5, "out_channels": 3})
-                self.assertEqual(program["weights"], {"file": f"{key}.fp32.weights.bin", "bytes": len(weights),
+                self.assertEqual(program["weights"], {"file": f"{key}.{precision}.weights.bin", "bytes": len(weights),
                                                       "sha256": hashlib.sha256(weights).hexdigest()})
                 self.assertLessEqual(program["limits"]["maxComputeWorkgroupStorageSize"], 16384)
                 self.assertLessEqual(program["limits"]["maxComputeInvocationsPerWorkgroup"], 256)
@@ -218,18 +287,21 @@ class OpTests(unittest.TestCase):
     """Small graphs through build_program and run_program, against ONNX Runtime on CPU."""
 
     def check(self, net: Net, x: np.ndarray | None = None) -> None:
+        """The fp32 and the fp16 program of `net`, each within its precision's tolerance."""
         from nn_wgsl.run_wgpu import run_program
 
         if x is None:
             x = np.random.default_rng(1).standard_normal((2, net.in_ch, net.tile, net.tile)).astype(np.float32)
         with tempfile.TemporaryDirectory() as d:
             path = net.save(Path(d) / "net.onnx")
-            program, weights = build_program(load_graph(path), "op", "fp32")
+            graph = load_graph(path)
             ref = ort_run(path, x)
-        got = run_program(program, weights, x)
-        self.assertEqual(got.shape, ref.shape)
-        ok, worst, scale = within_tolerance(ref, got)
-        self.assertTrue(ok, f"max|d| {worst:.3e} at scale {scale:.3e}")
+        for precision in ("fp32", "fp16"):
+            program, weights = build_program(graph, "op", precision)
+            got = run_program(program, weights, x)
+            self.assertEqual(got.shape, ref.shape)
+            ok, worst, scale = within_tolerance(ref, got, precision)
+            self.assertTrue(ok, f"{precision}: max|d| {worst:.3e} at scale {scale:.3e}")
 
     def test_op_conv3x3_relu(self) -> None:
         # 27 and 12 output channels leave partial channel blocks; 18 and 15 px rows take 2 and 1 px per thread.
@@ -332,21 +404,22 @@ class OpTests(unittest.TestCase):
 class FullModelTests(unittest.TestCase):
     """The shipped models on export_onnx.verify_tiles(288), against ONNX Runtime on CPU."""
 
-    def run_model(self, path: Path, key: str, cfa_type: str) -> tuple[dict[str, Any], bytes, np.ndarray, np.ndarray]:
+    def run_model(self, path: Path, key: str, cfa_type: str, precision: str = "fp32", x: np.ndarray | None = None,
+                  names: tuple[str, ...] = ("tile", "clipped tile", "all-zero tile"),
+                  ) -> tuple[dict[str, Any], bytes, np.ndarray, np.ndarray]:
         from nn_wgsl.run_wgpu import run_program
 
-        x = model_input(cfa_type)
-        program, weights = build_program(load_graph(path), key, "fp32")
+        x = model_input(cfa_type) if x is None else x
+        program, weights = build_program(load_graph(path), key, precision)  # type: ignore[arg-type]
         ref = ort_run(path, x)
         got = run_program(program, weights, x)
-        names = ("tile", "clipped tile", "all-zero tile")
         for name, r, g in zip(names, ref, got):
             diff = float(np.max(np.abs(r.astype(np.float64) - g)))
             scale = float(np.max(np.abs(r)))
-            print(f"\n  {key} {name}: max|d| {diff:.3e}, max|ref| {scale:.3e}, "
-                  f"tolerance {1e-4 * scale + 1e-7:.3e}", file=sys.stderr)
-        ok, worst, scale = within_tolerance(ref, got)
-        self.assertTrue(ok, f"{key}: max|d| {worst:.3e} at scale {scale:.3e}")
+            print(f"\n  {key} {precision} {name}: max|d| {diff:.3e}, max|ref| {scale:.3e}, "
+                  f"tolerance {tolerance(scale, precision):.3e}", file=sys.stderr)
+        ok, worst, scale = within_tolerance(ref, got, precision)
+        self.assertTrue(ok, f"{key} {precision}: max|d| {worst:.3e} at scale {scale:.3e}")
         return program, weights, x, got
 
     def test_xtrans_full_model(self) -> None:
@@ -358,6 +431,22 @@ class FullModelTests(unittest.TestCase):
 
     def test_bayer_full_model(self) -> None:
         self.run_model(BAYER, "bayer_w16_base", "bayer")
+
+    def test_fp16_xtrans_full_model(self) -> None:
+        self.run_model(XTRANS, "xtrans_w16_base", "xtrans", "fp16")
+
+    def test_fp16_bayer_full_model(self) -> None:
+        self.run_model(BAYER, "bayer_w16_base", "bayer", "fp16")
+
+    def test_fp16_extreme_contrast_tile(self) -> None:
+        """Review Focus 3: a dark tile (1e-3) with 20 photosites at 1.0, so cfa / mean reaches ~800."""
+        mosaic = np.full((1, 1, 288, 288), 1e-3, np.float32)
+        spots = np.random.default_rng(3).choice(288 * 288, 20, replace=False)
+        mosaic.reshape(-1)[spots] = 1.0
+        self.assertGreater(1.0 / max(float(mosaic.mean()), 1e-4), 500)
+        for path, key, cfa_type in ((XTRANS, "xtrans_w16_base", "xtrans"), (BAYER, "bayer_w16_base", "bayer")):
+            with self.subTest(key=key):
+                self.run_model(path, key, cfa_type, "fp16", model_input(cfa_type, mosaic), ("extreme-contrast tile",))
 
 
 if __name__ == "__main__":

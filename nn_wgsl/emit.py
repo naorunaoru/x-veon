@@ -11,6 +11,10 @@ Plan, general over the supported op set:
   parts directly. Each Conv, ReduceMean and other materialised tensor is one step.
 - Buffers are reused by liveness: a step's output takes a free buffer, and a buffer is freed
   after the last step that reads its tensor.
+- fp16 programs store the Conv weights and every materialised tensor other than the graph input,
+  the graph output and the ReduceMean outputs as f16: from the first Conv's input to the last
+  Conv's (fused) output. Expressions, and so the normalisation and the tail, evaluate in f32;
+  Convs accumulate in f32 with an f32 bias. fp32 programs store everything as f32.
 
 Only numpy, the graph and the WGSL templates are used here; no wgpu.
 """
@@ -27,7 +31,7 @@ import numpy as np
 
 from . import GENERATOR_VERSION
 from .graph import Graph, Node, UnsupportedModel
-from .kernels import (CONV_THREADS, GATHER_THREADS, MEAN_THREADS, MEAN_WORKGROUP_BYTES, ConvSpec, Expr,
+from .kernels import (CONV_THREADS, GATHER_THREADS, MEAN_THREADS, MEAN_WORKGROUP_BYTES, ConvSpec, DType, Expr,
                       conv_kernel, conv_weights, gather_kernel, mean_kernel, ravel, unravel)
 from .program import FORMAT, FORMAT_VERSION, RESERVED_BUFFERS
 
@@ -35,6 +39,7 @@ MAX_STORAGE_BINDINGS = 8   # WebGPU's default maxStorageBuffersPerShaderStage
 WEIGHT_ALIGN = 256
 BUFFER_ALIGN = 16
 BINARY = {"Add": "+", "Mul": "*", "Div": "/"}
+ELEM_BYTES = {"f32": 4, "f16": 2}
 
 
 @dataclass
@@ -61,11 +66,12 @@ def _clean(name: str) -> str:
 
 
 class _Exprs:
-    """Builds the WGSL functions that evaluate tensors element by element. Materialised tensors
-    are leaves, read from storage bindings 1, 2, ... in the order first met."""
+    """Builds the WGSL functions that evaluate tensors element by element, in f32. Materialised
+    tensors (keys of `dtypes`) are leaves, read from storage bindings 1, 2, ... in the order first
+    met, and widened to f32 when stored as f16."""
 
-    def __init__(self, graph: Graph, producer: dict[str, Node], materialised: set[str]) -> None:
-        self.g, self.producer, self.mat = graph, producer, materialised
+    def __init__(self, graph: Graph, producer: dict[str, Node], dtypes: dict[str, DType]) -> None:
+        self.g, self.producer, self.mat = graph, producer, dtypes
         self.names: dict[str, str] = {}
         self.fns: list[str] = []
         self.leaves: list[str] = []
@@ -74,8 +80,8 @@ class _Exprs:
         """The expression of `tensor`: computed from its producer when `compute` (the step that
         materialises it), else read from its buffer if it has one."""
         root = self._fn(tensor, as_leaf=not compute)
-        decls = tuple(f"@group(0) @binding({k + 1}) var<storage, read> src{k}: array<f32>;"
-                      for k in range(len(self.leaves)))
+        decls = tuple(f"@group(0) @binding({k + 1}) var<storage, read> src{k}: array<{self.mat[t]}>;"
+                      for k, t in enumerate(self.leaves))
         return Expr(decls, tuple(self.fns), root)
 
     def _shape(self, t: str) -> tuple[int, ...]:
@@ -93,7 +99,8 @@ class _Exprs:
     def _leaf(self, t: str) -> str:
         k = len(self.leaves)
         self.leaves.append(t)
-        return f"  return src{k}[tile * {math.prod(self._shape(t))}u + i];"
+        load = f"src{k}[tile * {math.prod(self._shape(t))}u + i]"
+        return f"  return {load if self.mat[t] == 'f32' else f'f32({load})'};"
 
     def _call(self, t: str, index: str) -> str:
         """WGSL for element `index` of t; scalar constants are inlined."""
@@ -197,8 +204,8 @@ def _conv_blocking(cout: int, out_w: int) -> tuple[int, int]:
 
 
 class _Planner:
-    def __init__(self, g: Graph) -> None:
-        self.g = g
+    def __init__(self, g: Graph, half: bool) -> None:
+        self.g, self.half = g, half
         producer = {o: n for n in g.nodes for o in n.outputs}
         needed: set[str] = set()
         todo = [g.output]
@@ -259,6 +266,10 @@ class _Planner:
                 self.mat.add(x)
             self.conv_inputs[i] = parts
 
+        # The graph input and output and the ReduceMean outputs stay f32; in fp16, the rest is f16.
+        keep = {g.input, g.output} | {n.outputs[0] for n in self.nodes if n.op == "ReduceMean"}
+        self.dtypes: dict[str, DType] = {t: "f16" if half and t not in keep else "f32" for t in self.mat}
+
         self.steps: list[_Step] = []
         for i, n in enumerate(self.nodes):
             if n.op == "Conv":
@@ -272,7 +283,7 @@ class _Planner:
         return self.g.shapes[t]
 
     def _exprs(self, tensor: str, compute: bool) -> tuple[Expr, list[str]]:
-        e = _Exprs(self.g, self.producer, self.mat)
+        e = _Exprs(self.g, self.producer, self.dtypes)
         expr = e.build(tensor, compute)
         if len(e.leaves) + 1 > MAX_STORAGE_BINDINGS:
             raise UnsupportedModel(f"{tensor!r} reads {len(e.leaves)} tensors")
@@ -280,7 +291,7 @@ class _Planner:
 
     def _gather(self, t: str) -> _Step:
         expr, leaves = self._exprs(t, compute=True)
-        code, groups = gather_kernel(expr, math.prod(self._shape(t)))
+        code, groups = gather_kernel(expr, math.prod(self._shape(t)), self.dtypes[t])
         return _Step(f"gather_{_clean(t)}", code, groups, t, leaves, [], GATHER_THREADS)
 
     def _mean(self, n: Node) -> _Step:
@@ -309,14 +320,19 @@ class _Planner:
                 raise UnsupportedModel(f"DepthToSpace: shape {self._shape(final)} after Conv {y_shape}")
         px, cb = _conv_blocking(cout, wo)
         pads = n.attrs["pads"]
+        wts: DType = "f16" if self.half else "f32"
         spec = ConvSpec(segments=tuple(self._shape(p)[1] for p in parts), cout=cout, k=k,
                         stride=int(n.attrs["strides"][0]), pads=(int(pads[0]), int(pads[1])),
-                        in_hw=(x_shape[2], x_shape[3]), out_hw=(ho, wo), relu=relu, d2s=d2s, px=px, cb=cb)
+                        in_hw=(x_shape[2], x_shape[3]), out_hw=(ho, wo), relu=relu, d2s=d2s, px=px, cb=cb,
+                        srcs=tuple(self.dtypes[p] for p in parts), dst=self.dtypes[final], wts=wts)
         code, groups = conv_kernel(spec)
         label = (f"conv{k}x{k}s{spec.stride}_{cin}to{cout}_{x_shape[2]}x{x_shape[3]}"
                  + "_relu" * relu + (f"_d2s{d2s[0]}{d2s[1].lower()}" if d2s else "")
                  + (f"_{len(parts)}parts" if len(parts) > 1 else ""))
-        return _Step(label, code, groups, final, parts, list(conv_weights(w, b, cb)), CONV_THREADS)
+        params = list(conv_weights(w, b, cb, wts))
+        if not all(np.isfinite(p).all() for p in params):
+            raise UnsupportedModel(f"Conv {n.inputs[1]!r}: weights overflow {wts}")
+        return _Step(label, code, groups, final, parts, params, CONV_THREADS)
 
 
 def _io(g: Graph) -> tuple[int, int, int]:
@@ -330,7 +346,8 @@ def _io(g: Graph) -> tuple[int, int, int]:
     return si[2], si[1], so[1]
 
 
-def _allocate(steps: list[_Step], g: Graph) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def _allocate(steps: list[_Step], g: Graph,
+              dtypes: dict[str, DType]) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Buffers by liveness: best fit among the free ones, else grow the largest free one, else a new one."""
     last: dict[str, int] = {}
     for s_idx, step in enumerate(steps):
@@ -341,7 +358,8 @@ def _allocate(steps: list[_Step], g: Graph) -> tuple[list[dict[str, Any]], dict[
     where: dict[str, int] = {}
     for s_idx, step in enumerate(steps):
         if step.out != g.output:
-            need = -(-math.prod(g.shapes[step.out]) * 4 // BUFFER_ALIGN) * BUFFER_ALIGN
+            nbytes = math.prod(g.shapes[step.out]) * ELEM_BYTES[dtypes[step.out]]
+            need = -(-nbytes // BUFFER_ALIGN) * BUFFER_ALIGN
             fits = sorted((sizes[b], b) for b in free if sizes[b] >= need)
             if fits:
                 buf = fits[0][1]
@@ -367,13 +385,13 @@ def _allocate(steps: list[_Step], g: Graph) -> tuple[list[dict[str, Any]], dict[
 def build_program(graph: Graph, model_key: str,
                   precision: Literal["fp32", "fp16"]) -> tuple[dict[str, Any], bytes]:
     """The program dict (program.py) and its weights blob for `graph`."""
-    if precision == "fp16":
-        raise NotImplementedError("fp16 programs are not implemented yet")
-    if precision != "fp32":
+    if precision not in ("fp32", "fp16"):
         raise ValueError(f"precision {precision!r}")
+    half = precision == "fp16"
     tile, in_channels, out_channels = _io(graph)
-    steps = _Planner(graph).steps
-    buffers, names = _allocate(steps, graph)
+    planner = _Planner(graph, half)
+    steps = planner.steps
+    buffers, names = _allocate(steps, graph, planner.dtypes)
     assert not {b["name"] for b in buffers} & set(RESERVED_BUFFERS)
 
     blob = bytearray()
@@ -381,11 +399,12 @@ def build_program(graph: Graph, model_key: str,
     taken: set[str] = set()
     program_steps = []
     for step in steps:
-        if step.code not in kernels:
+        code = "enable f16;\n" + step.code if half else step.code
+        if code not in kernels:
             name, n = step.label, 2
             while name in taken:
                 name, n = f"{step.label}_{n}", n + 1
-            kernels[step.code] = name
+            kernels[code] = name
             taken.add(name)
         bindings: list[dict[str, Any]] = [{"binding": 0, "buffer": names[step.out]}]
         bindings += [{"binding": k + 1, "buffer": names[t]} for k, t in enumerate(step.reads)]
@@ -394,7 +413,7 @@ def build_program(graph: Graph, model_key: str,
             bindings.append({"binding": len(step.reads) + 1 + k, "buffer": "weights",
                              "offset": len(blob), "size": param.nbytes})
             blob += param.tobytes()
-        program_steps.append({"kernel": kernels[step.code], "bindings": bindings, "workgroups": step.workgroups})
+        program_steps.append({"kernel": kernels[code], "bindings": bindings, "workgroups": step.workgroups})
 
     weights = bytes(blob)
     program: dict[str, Any] = {
@@ -403,7 +422,7 @@ def build_program(graph: Graph, model_key: str,
         "generator_version": GENERATOR_VERSION,
         "model_key": model_key,
         "precision": precision,
-        "requires": [],
+        "requires": ["shader-f16"] if half else [],
         "limits": {"maxComputeWorkgroupStorageSize": max(s.shared for s in steps),
                    "maxComputeInvocationsPerWorkgroup": max(s.threads for s in steps)},
         "io": {"tile": tile, "in_channels": in_channels, "out_channels": out_channels},
