@@ -133,7 +133,7 @@ export class HdrRenderer implements Renderer {
     const displayPipeline = createDisplayPipeline(device, pipelineLayout, shaderModule, canvasFormat);
 
     // Export pipeline: renders to rgba32float. It never blends, so it doesn't need the
-    // float32-blendable feature (which ONNX Runtime's shared device doesn't request).
+    // float32-blendable feature (which the shared device has only where the adapter offers it).
     const exportPipeline = device.createRenderPipeline({
       layout: pipelineLayout,
       vertex: { module: shaderModule, entryPoint: 'vs_main' },

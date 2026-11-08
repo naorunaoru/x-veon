@@ -43,13 +43,6 @@ try {
   fs.writeFileSync(path.join(dist, 'index.html'),
     '<!doctype html><meta charset="utf-8"><script type="module" src="./page.js"></script>');
   fs.symlinkSync(path.join(REPO, 'shared/crates/rawloader-wasm/pkg/rawloader_wasm_bg.wasm'), path.join(dist, 'rawloader_wasm_bg.wasm'));
-  // While ONNX Runtime is installed it loads its wasm files next to the bundle.
-  const ortDist = path.join(REPO, 'node_modules/onnxruntime-web/dist');
-  if (fs.existsSync(ortDist)) {
-    for (const f of fs.readdirSync(ortDist).filter((f) => f.startsWith('ort-wasm'))) {
-      fs.symlinkSync(path.join(ortDist, f), path.join(dist, f));
-    }
-  }
 
   const names = rawFiles.map((f) => path.basename(f));
   const server = await startServer({

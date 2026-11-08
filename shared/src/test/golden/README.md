@@ -119,7 +119,7 @@ corrected shader against the complete CTL reference without those RAW samples.
 ## Export precision, 2026-09-25
 
 Exports now always render to `rgba32float`. They previously used `rgba16float` whenever the
-device lacked `float32-blendable`, which ONNX Runtime's shared device never requests, so the
+device lacked `float32-blendable`, which the ONNX Runtime device used then never requested, so the
 recorded export hashes (already stale above) will not match either. Re-record together.
 
 ## Host routing

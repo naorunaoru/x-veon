@@ -52,9 +52,6 @@ export default defineConfig(({ command, isPreview }) => {
         '@': path.resolve(__dirname, '../shared/src'),
       },
     },
-    optimizeDeps: {
-      exclude: ['onnxruntime-web'],
-    },
     build: {
       target: 'esnext',
     },

@@ -565,7 +565,7 @@ export interface GpuRgbInput {
  * Returns a GPU-resident RGBA32F texture (storage-written, sampled by the renderer directly).
  * The caller takes ownership of the texture and must destroy it after use.
  *
- * @param device   WebGPU device (shared with renderer via setSharedDevice)
+ * @param device   WebGPU device (shared with the renderer through getDevice)
  * @param rawHwc   Raw demosaic output in HWC layout (no WB applied): a cropped Float32Array
  *                 (uploaded to GPU), or a buffer already on the GPU, possibly padded (e.g.
  *                 from GPU tile blending), read in place. GPU input ownership transfers at

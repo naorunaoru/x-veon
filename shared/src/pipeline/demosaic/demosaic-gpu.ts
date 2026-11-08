@@ -256,7 +256,7 @@ interface Pipelines {
   dhtResolve: GPUComputePipeline;
 }
 
-// The GPU methods run on the pipeline's shared device (ONNX Runtime's), so their output stays
+// The GPU methods run on the pipeline's shared device (gpu/device.ts), so their output stays
 // on the GPU for the post-process instead of a readback and re-upload through a second device.
 const pipelineCache = new WeakMap<GPUDevice, Pipelines>();
 

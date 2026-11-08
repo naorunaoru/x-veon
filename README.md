@@ -43,7 +43,7 @@ The network is trained on synthetic input/target pairs generated from real RAW p
 
 ## Web application
 
-A small, fully offline (as in all processing is done in the browser) web application was built along the model. It uses ONNX WebGPU runtime for inference, so a decent GPU is required. Processing times on an M1 Macbook Pro are in the tens of seconds at worst.
+A small, fully offline (as in all processing is done in the browser) web application was built along the model. It runs the model as WebGPU compute shaders generated from the ONNX export (`nn_wgsl`), so a decent GPU is required. Processing times on an M1 Macbook Pro are in the tens of seconds at worst.
 
 ### Live demo:
 

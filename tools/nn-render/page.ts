@@ -2,24 +2,24 @@
 // demosaic strategy over the whole frame and, on run 1, posts the visible linear RGB to the server.
 import { decodeRaw, initWasm, setDecodeWorkerFactory } from '@/pipeline/decode/raf-decoder';
 import { channelClips, makeChannelMasks } from '@/pipeline/preprocess/preprocessor';
-import { models } from '@/pipeline/inference';
+import { models, type Precision } from '@/pipeline/inference';
 import { neuralNetStrategy } from '@/pipeline/demosaic/nn';
 import type { DemosaicInput } from '@/pipeline/demosaic';
 import { PATCH_SIZE } from '@/pipeline/constants';
-import { getDevice, setSharedDevice } from '@/gpu/device';
+import { getDevice } from '@/gpu/device';
 
 setDecodeWorkerFactory(() => new Worker('./decode-worker.js', { type: 'module' }));
 
 let device: GPUDevice | null = null;
 
-async function init(precision?: string): Promise<GPUDevice> {
+/** The app's initPipeline order: the shared device first, then the decoder and the models on it. */
+async function init(precision?: Precision): Promise<GPUDevice> {
   if (device) return device;
-  await initWasm();
-  // The precision option reaches the registry only when asked for.
-  await (precision ? (models.init as (s: string, o: object) => Promise<void>)('S', { precision }) : models.init('S'));
-  if (models.device) setSharedDevice(models.device);
-  device = await getDevice();
-  device.addEventListener('uncapturederror', (e) => console.error('WebGPU error:', (e as GPUUncapturedErrorEvent).error.message));
+  const dev = await getDevice();
+  // Listen before the models compile their kernels, so a shader error shows too.
+  dev.addEventListener('uncapturederror', (e) => console.error('WebGPU error:', (e as GPUUncapturedErrorEvent).error.message));
+  await Promise.all([initWasm(), models.init('S', dev, { precision })]);
+  device = dev;
   return device;
 }
 
@@ -54,7 +54,7 @@ function flattenPattern(pattern: readonly (readonly number[])[], period: number)
   return flat;
 }
 
-async function render(index: number, runs: number, precision?: string) {
+async function render(index: number, runs: number, precision?: Precision) {
   const dev = await init(precision);
   const bytes = await (await fetch(`/raw/${index}`)).arrayBuffer();
   const { prepared, prepareError } = await decodeRaw(bytes);
