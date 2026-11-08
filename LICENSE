@@ -18,6 +18,7 @@ See the LICENSES/ directory for full license texts.
    - checkpoint_registry.py
    - torture_v2.py
    - dashboard.py      — training dashboard (used by train.py)
+   - nn_wgsl/          — ONNX to WGSL generator for the neural demosaic
 
    Copyright (c) 2024-present X-Veon contributors
 
