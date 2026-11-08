@@ -12,5 +12,6 @@ Per input file `<name>` it writes into `<dir>`:
 - `<name>.json`: `{ width, height, file, ms, backend }`. `ms` has one entry per run: wall time of
   `neuralNetStrategy.run` plus `onSubmittedWorkDone`, excluding decode and readback. The output is read back on run 1 only.
 
-`--precision` is passed to the model registry only when given. Needs Google Chrome at the default macOS path.
+`--precision` is passed to the model registry only when given; without it the registry picks fp16
+on a device with `shader-f16` and fp32 otherwise. Needs Google Chrome at the default macOS path.
 The bundle goes to a temporary directory, Chrome gets a fresh profile each run, and both are removed on exit.

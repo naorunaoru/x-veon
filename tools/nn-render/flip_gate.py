@@ -38,8 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("ref_dir", type=Path)
     ap.add_argument("test_dir", type=Path)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--mean", type=float, default=0.01)
-    ap.add_argument("--p999", type=float, default=0.1)
+    ap.add_argument("--mean", type=float, default=0.005)
+    ap.add_argument("--p999", type=float, default=0.02)
     args = ap.parse_args(argv)
 
     args.out.mkdir(parents=True, exist_ok=True)

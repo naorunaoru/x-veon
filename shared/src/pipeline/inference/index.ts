@@ -108,9 +108,14 @@ async function initModels(
 ): Promise<void> {
   if (initPromise) return initPromise;
 
+  // Chosen before any download, so a device without shader-f16 never fetches fp16 programs.
+  const f16 = gpu.features.has('shader-f16');
+  const chosen = opts.precision ?? (f16 ? 'fp16' : 'fp32');
+  if (chosen === 'fp16' && !f16) throw new Error('fp16 program needs the shader-f16 feature');
+
   currentSize = size;
   device = gpu;
-  precision = opts.precision ?? 'fp32';
+  precision = chosen;
   initPromise = (async () => {
     manifest = await fetchManifest(`${CHECKPOINTS_DIR}/models.json`);
 
@@ -164,7 +169,11 @@ async function runBatchGpu(
 export interface ModelRegistry {
   resolve(cfa: CfaType, model: ModelIdentity | null, defaultSize: ModelSize): ReturnType<typeof resolveModel>;
   activate(cfa: CfaType, model: ModelIdentity | null, defaultSize: ModelSize): Promise<ReturnType<typeof resolveModel>>;
-  /** Loads the models on `device`; switchSize and activate load later ones on it, at the same precision. */
+  /**
+   * Loads the models on `device`; switchSize and activate load later ones on it, at the same
+   * precision. The precision defaults to fp16 on a device with shader-f16 and fp32 otherwise;
+   * an explicit fp16 on a device without it is refused.
+   */
   init(size: ModelSize, device: GPUDevice, opts?: { precision?: Precision }): Promise<void>;
   switchSize(size: ModelSize): Promise<void>;
   availableSizes(cfaType: CfaType): Set<ModelSize>;

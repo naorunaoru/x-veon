@@ -78,7 +78,7 @@ describe('model registry init', () => {
     await expect(models.init('S', fakeDevice())).rejects.toThrow('The model list is empty.');
   });
 
-  it('loads the fp32 program and weights of each active model', async () => {
+  it('loads the fp32 program and weights of each active model on a device without shader-f16', async () => {
     const fetch = serve();
     const { models } = await import('./index');
     expect(models.backend).toBeNull();
@@ -94,6 +94,19 @@ describe('model registry init', () => {
     expect(models.backend).toBe('wgsl-fp32');
   });
 
+  it('defaults to the fp16 programs on a device with shader-f16', async () => {
+    const fetch = serve();
+    const { models } = await import('./index');
+    await models.init('S', fakeDevice(['shader-f16']));
+    expect(fetch.mock.calls.map(([url]) => url).slice(1).sort()).toEqual([
+      './checkpoints/bayer_w16_base.fp16.program.json',
+      './checkpoints/bayer_w16_base.fp16.weights.bin',
+      './checkpoints/xtrans_w16_base.fp16.program.json',
+      './checkpoints/xtrans_w16_base.fp16.weights.bin',
+    ]);
+    expect(models.backend).toBe('wgsl-fp16');
+  });
+
   it('loads the fp16 programs when asked, on a device with shader-f16', async () => {
     const fetch = serve();
     const { models } = await import('./index');
@@ -102,12 +115,24 @@ describe('model registry init', () => {
     expect(models.backend).toBe('wgsl-fp16');
   });
 
-  it('refuses fp16 on a device without shader-f16', async () => {
-    serve();
+  it('loads the fp32 programs when asked, on a device with shader-f16', async () => {
+    const fetch = serve();
+    const { models } = await import('./index');
+    await models.init('S', fakeDevice(['shader-f16']), { precision: 'fp32' });
+    const urls = fetch.mock.calls.map(([url]) => url).slice(1);
+    expect(urls).toContain('./checkpoints/xtrans_w16_base.fp32.program.json');
+    expect(urls.some((url) => url.includes('.fp16.'))).toBe(false);
+    expect(models.backend).toBe('wgsl-fp32');
+  });
+
+  it('refuses fp16 on a device without shader-f16 before downloading anything', async () => {
+    const fetch = serve();
     const { models } = await import('./index');
     await expect(models.init('S', fakeDevice(), { precision: 'fp16' })).rejects.toThrow(
       'fp16 program needs the shader-f16 feature',
     );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(models.backend).toBeNull();
   });
 
   it('refuses a batch whose tile size differs from the program', async () => {
