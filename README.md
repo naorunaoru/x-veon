@@ -29,6 +29,8 @@ python train.py --from-checkpoint configs/s_xtrans --no-resume \
 python export_onnx.py --version v7.1.0 --verify
 ```
 
+The export also writes the generated WGSL programs and their weights next to each `.onnx` (no GPU needed). Generated files are never committed unverified: before committing, on the Mac, run `python -m nn_wgsl verify --raw <an X-Trans raw> <a Bayer raw>`, which checks them against ONNX Runtime on CPU and records the `verified` blocks in `shared/public/checkpoints/models.json`. `python -m nn_wgsl generate` regenerates them from the committed `.onnx`.
+
 `tools/eval_truth.py` scores exported models against real RGB obtained by averaging X-Trans mosaics over 6×6 cells, with no demosaicer involved.
 
 ## Dataset
