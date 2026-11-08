@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""HDR-FLIP gate: identical renders pass, a visible change fails, a missing counterpart fails."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+for _p in (REPO_ROOT, REPO_ROOT / "tools" / "nn-render"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import flip_gate  # noqa: E402
+
+
+def write_render(directory: Path, name: str, img: np.ndarray) -> None:
+    h, w, _ = img.shape
+    img.astype("<f4").tofile(directory / f"{name}.f32")
+    (directory / f"{name}.json").write_text(
+        json.dumps({"width": w, "height": h, "file": name, "ms": 0, "backend": "test"})
+    )
+
+
+def rand_img(n: int) -> np.ndarray:
+    return np.random.default_rng(0).random((n, n, 3), dtype=np.float32)
+
+
+class FlipGateTest(unittest.TestCase):
+    def test_identical_images_pass(self) -> None:
+        img = rand_img(64)
+        s = flip_gate.score(img, img.copy())
+        self.assertEqual(s["mean"], 0.0)
+        self.assertEqual(s["p999"], 0.0)
+
+    def test_visible_change_fails_gate(self) -> None:
+        img = rand_img(64)
+        changed = img.copy()
+        changed[8:24, 8:24] += 0.5
+        self.assertGreater(flip_gate.score(img, changed)["p999"], 0.1)
+
+    def test_cli_fails_on_missing_counterpart(self) -> None:
+        img = rand_img(32)
+        with tempfile.TemporaryDirectory() as tmp:
+            ref, test, out = (Path(tmp) / d for d in ("ref", "test", "out"))
+            ref.mkdir()
+            test.mkdir()
+            write_render(ref, "a", img)
+            write_render(ref, "b", img)
+            write_render(test, "a", img)
+            self.assertEqual(flip_gate.main([str(ref), str(test), "--out", str(out)]), 1)
+
+    def test_cli_passes_identical(self) -> None:
+        img = rand_img(32)
+        with tempfile.TemporaryDirectory() as tmp:
+            ref, test, out = (Path(tmp) / d for d in ("ref", "test", "out"))
+            ref.mkdir()
+            test.mkdir()
+            write_render(ref, "a", img)
+            write_render(test, "a", img)
+            self.assertEqual(flip_gate.main([str(ref), str(test), "--out", str(out)]), 0)
+            self.assertTrue((out / "a.flip.png").exists())
+            self.assertIn("a", json.loads((out / "scores.json").read_text()))
+
+
+if __name__ == "__main__":
+    unittest.main()
