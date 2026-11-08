@@ -56,6 +56,13 @@ class FlipGateTest(unittest.TestCase):
             write_render(test, "a", img)
             self.assertEqual(flip_gate.main([str(ref), str(test), "--out", str(out)]), 1)
 
+    def test_dotted_basename(self) -> None:
+        img = rand_img(32)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            write_render(d, "frame.RAF", img)
+            np.testing.assert_array_equal(flip_gate.load_render(d / "frame.RAF"), img)
+
     def test_cli_passes_identical(self) -> None:
         img = rand_img(32)
         with tempfile.TemporaryDirectory() as tmp:

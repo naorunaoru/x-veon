@@ -15,8 +15,8 @@ from PIL import Image
 
 
 def load_render(stem: Path) -> np.ndarray:
-    meta = json.loads(stem.with_suffix(".json").read_text())
-    data = np.fromfile(stem.with_suffix(".f32"), dtype="<f4")
+    meta = json.loads(Path(f"{stem}.json").read_text())
+    data = np.fromfile(Path(f"{stem}.f32"), dtype="<f4")
     return data.reshape(meta["height"], meta["width"], 3).astype(np.float32, copy=False)
 
 
