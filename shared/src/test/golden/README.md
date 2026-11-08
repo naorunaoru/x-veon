@@ -7,6 +7,31 @@ and its encoded exports for two sample RAWs, produced by the `?golden` route in
 
 ## Provenance of the current baseline
 
+### Apple, WGSL fp16 neural demosaic (2026-11-08)
+
+Re-recorded at `274dd51` (`feat/wgsl-demosaic`) on Apple M4 Pro / `metal-3`, because the
+neural demosaic now runs the generated WGSL programs instead of onnxruntime-web, at fp16 on a
+device with `shader-f16` (the registry's default since `274dd51`). Every run logged fp16 for
+both models. The previous Apple file (`cdb95f0`) was moved out of the tree first. Two full
+runs of the web WASM route in headless Chrome 156.0.8078.80 (fresh profiles), one in the
+Claude desktop app's browser pane (Chromium 152.0.7977.167), and two full isolated native
+Electron 44.4.5 runs (Chromium 152.0.7977.130) all returned `RECORDED`, every entry stable.
+All five agree on all 30 rendering hashes and on the JPEG-HDR, TIFF and X-T10 AVIF hashes and
+byte counts. The Sony AVIF differs between the encoders, and each is stable: WASM writes
+4334320 bytes in both browsers, native 4334326 in both Electron runs. This is accepted:
+native rav1e with its assembly (kept on 2026-10-05) is not byte-identical to WASM rav1e by
+design, the encoder sources are unchanged since `cdb95f0`, and `nativeExports` records the
+native value. Against the `cdb95f0` file only the two `neural-net:S` entries, the six exports of
+the neural result and the two `nativeExports` AVIF values changed; all eight
+traditional-method entries are byte-identical. Two Electron attempts stalled at the
+pre-existing 240 s step timeout (DHT and bilinear on the X-T10) and are kept as errors; the
+second recording ran with `--disable-backgrounding-occluded-windows
+--disable-renderer-backgrounding --disable-background-timer-throttling`. Checks against the
+new file pass 16/16 in Chrome and in Electron. Evidence (the reports, logs and the previous
+file) is retained outside the checkout in
+`~/Developer/docs/superpowers/evidence/wgsl-demosaic/golden/`. The Windows file is untouched
+and still predates v7.1.0.
+
 ### Apple, S model v7.1.0 (2026-10-24)
 
 Re-recorded at `cdb95f0` (develop with the library column M1–M3) on Apple M4 Pro /

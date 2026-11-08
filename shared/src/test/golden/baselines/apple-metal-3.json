@@ -3,13 +3,13 @@
     "vendor": "apple",
     "architecture": "metal-3"
   },
-  "commit": "cdb95f0",
-  "recordedAt": "2026-10-24T11:28:13.863Z",
+  "commit": "274dd51",
+  "recordedAt": "2026-11-08T20:52:21.945Z",
   "entries": {
     "DSCF3332.RAF|neural-net:S": {
-      "display": "095be5bd8c010259a675f07fb5c182cfd4608c86baf06a0dc7c1f801a0bac64a",
-      "displayDark": "0045cd7bbf51f7241c41fa6a1a152dd5e574830939db05992047d512d567a65e",
-      "scene": "4862a88a3efc5357be33f385d0418378b96a2cc6323fff1fd08a4d3caa9160bc"
+      "display": "0b9696691332f72ffbfd9c9f16fe641abbaefa48e8d7ac72eb1e0a484ab84602",
+      "displayDark": "e1e9b88953dd75d661b183aedfc2d82a4369f9444d5476a916e4f1c727e24f1a",
+      "scene": "d278ee152b09cfd7be491dcf17da2c83f807b2996405430fa7f82e5ade1103b2"
     },
     "DSCF3332.RAF|markesteijn3": {
       "display": "bc91465e63d51dac5b68ff8782ee498b78a09609d107f1a38b14d2e56e41f931",
@@ -32,9 +32,9 @@
       "scene": "03f2baa21098ee7d736bc1c7c7a4121d831d2ad1cf4cf85d9ff0ecc00ffd495e"
     },
     "sony_a6400_21.arw|neural-net:S": {
-      "display": "dd56e68f28a0bb7dea3188cbef74f62ec68a05e3530717531f34f3eafd911763",
-      "displayDark": "9a819a173ff6b3dfbd828e4a25be137cac3db0eb1d5f4ab477539318a25dd3b7",
-      "scene": "4e31d6f78acd71ed88a3e39a87ba87b4bf20facc8f39585ba4d243283b91fb8b"
+      "display": "3c3f3bdcbecef8223385e7f2e96e88c31d3a76111db79ba99a88810dc6cea1ef",
+      "displayDark": "008be26c3035a623fb6de1789e86263b68a9c4d87fdae3894bfe42467007470e",
+      "scene": "1760d6d972ac532b98356b0c3f5470cda6a82ef14aedcc39e5fd88dae8aa0852"
     },
     "sony_a6400_21.arw|ahd": {
       "display": "170509295edf5e9f33f796a45c7821b64acc1c830c514b883a8d4457b8fe206d",
@@ -59,38 +59,38 @@
   },
   "exports": {
     "DSCF3332.RAF|jpeg-hdr": {
-      "bytes": 3389915,
-      "sha256": "875f11030258d436baf3dd0f41fadf91db322311f0d11bee65ccb777041cdcd2"
+      "bytes": 3389733,
+      "sha256": "23a7fffb4e06c08cc332930f2f21cdad99de684073132b8f116d08e820562640"
     },
     "DSCF3332.RAF|avif": {
-      "bytes": 1106479,
-      "sha256": "424ef28742106352653cff0a77435d539caf8d36399bcb0af2930213c3bb2699"
+      "bytes": 1107402,
+      "sha256": "6065805d957b9c918588ad77eeeb23ce78ef3b76e3687ab543111be1136a5fea"
     },
     "DSCF3332.RAF|tiff": {
       "bytes": 97615310,
-      "sha256": "639558d26b63315ff11a68e549a3b443e0d24ae4e0419a4b44f9a911de15a474"
+      "sha256": "58c2ca671304db436b0bcfde2f7b829d654fb1e28368a94efa45d17f3a526b18"
     },
     "sony_a6400_21.arw|jpeg-hdr": {
-      "bytes": 9301328,
-      "sha256": "ab0a79db5827ba6bdc8c076cddc1821922a9ace464d5a86ee80e7cb514bf5cef"
+      "bytes": 9300613,
+      "sha256": "411cca30badb29112568f32b9f5ea93ae46fcd0cd07f072a0c765162b830b7c9"
     },
     "sony_a6400_21.arw|avif": {
-      "bytes": 4333338,
-      "sha256": "47aaaee97a4ea8536b5f753df9e024346d32c17b6cbdf537a165cc1e77be8d21"
+      "bytes": 4334320,
+      "sha256": "2e6b3c11ef7090d1e67d5fc91ed56f6625626b796a1a71d7dca5afe919f6aadb"
     },
     "sony_a6400_21.arw|tiff": {
       "bytes": 145444806,
-      "sha256": "cfe20b4c5d4da4f559a25a86aa24f4ce47fec0569f275129ceff45c76596da81"
+      "sha256": "4112364e8b7b8437e0c5dbdc2da56135ef6a6cb38cf1cabca70a96c53b285ac6"
     }
   },
   "nativeExports": {
     "DSCF3332.RAF|avif": {
-      "bytes": 1106479,
-      "sha256": "424ef28742106352653cff0a77435d539caf8d36399bcb0af2930213c3bb2699"
+      "bytes": 1107402,
+      "sha256": "6065805d957b9c918588ad77eeeb23ce78ef3b76e3687ab543111be1136a5fea"
     },
     "sony_a6400_21.arw|avif": {
-      "bytes": 4333338,
-      "sha256": "47aaaee97a4ea8536b5f753df9e024346d32c17b6cbdf537a165cc1e77be8d21"
+      "bytes": 4334326,
+      "sha256": "8eff8b2933b334ce878ac750d87d39f689e80dac7006e51d8ad8ebc5d5a610ee"
     }
   }
 }
