@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from nn_wgsl.graph import UnsupportedModel, load_graph  # noqa: E402
+from nn_wgsl.graph import Graph, UnsupportedModel, load_graph  # noqa: E402
 
 CKPT = REPO_ROOT / "shared" / "public" / "checkpoints"
 XTRANS = CKPT / "xtrans_w16_base.onnx"
@@ -81,6 +81,58 @@ class GraphTests(unittest.TestCase):
             node = helper.make_node("Conv", ["input", "w"], ["output"], kernel_shape=[3, 3], pads=[1, 1, 1, 1])
             g = load_graph(_save(Path(d), [node], [w], "ok.onnx"))
             self.assertEqual(g.shapes["output"], (1, 2, 8, 8))
+
+    def _load(self, node: onnx.NodeProto, **inits: np.ndarray) -> Graph:
+        import tempfile
+        t = [numpy_helper.from_array(v, k) for k, v in inits.items()]
+        with tempfile.TemporaryDirectory() as d:
+            return load_graph(_save(Path(d), [node], t, "n.onnx"))
+
+    def _slice(self, starts: list[int], ends: list[int], axes: list[int]) -> Graph:
+        i = lambda v: np.array(v, np.int64)  # noqa: E731
+        node = helper.make_node("Slice", ["input", "st", "en", "ax"], ["output"])
+        return self._load(node, st=i(starts), en=i(ends), ax=i(axes))
+
+    def test_slice_is_normalised(self) -> None:
+        g = self._slice([-1], [2**63 - 1], [-3])
+        self.assertEqual(g.nodes[0].attrs, {"starts": (1,), "ends": (2,), "axes": (1,)})
+        self.assertEqual(g.shapes["output"], (1, 1, 8, 8))
+
+    def test_slice_bad_values_rejected(self) -> None:
+        for args in ([[0], [1], [4]], [[0], [1], [-5]], [[3], [3], [2]], [[5], [2], [2]], [[9], [20], [2]]):
+            with self.subTest(args=args), self.assertRaises(UnsupportedModel):
+                self._slice(*args)
+
+    def _conv(self, k: int, pads: list[int]) -> Graph:
+        node = helper.make_node("Conv", ["input", "w"], ["output"], kernel_shape=[k, k], pads=pads)
+        return self._load(node, w=np.zeros((2, 2, k, k), np.float32))
+
+    def test_conv_pad_bounds(self) -> None:
+        self._conv(3, [1, 1, 1, 1])
+        self._conv(2, [0, 0, 0, 0])
+        for k, p in ((3, 5), (2, 1), (1, 1)):
+            with self.subTest(k=k, p=p), self.assertRaises(UnsupportedModel):
+                self._conv(k, [p] * 4)
+
+    def test_missing_or_bad_attrs_rejected(self) -> None:
+        bad = [
+            helper.make_node("Transpose", ["input"], ["output"], perm=[0, 0, 2, 3]),
+            helper.make_node("DepthToSpace", ["input"], ["output"]),
+            helper.make_node("DepthToSpace", ["input"], ["output"], blocksize=4),
+            helper.make_node("Concat", ["input", "input"], ["output"]),
+            helper.make_node("Concat", ["input", "input"], ["output"], axis=2),
+            helper.make_node("Relu", ["input"], ["output"], foo=1),
+            helper.make_node("Clip", ["input"], ["output"], min=0.0),
+        ]
+        for node in bad:
+            with self.subTest(op=node.op_type), self.assertRaises(UnsupportedModel):
+                self._load(node)
+
+    def test_default_transpose_and_negative_concat_axis(self) -> None:
+        g = self._load(helper.make_node("Transpose", ["input"], ["output"]))
+        self.assertEqual(g.nodes[0].attrs["perm"], (3, 2, 1, 0))
+        g = self._load(helper.make_node("Concat", ["input", "input"], ["output"], axis=-3))
+        self.assertEqual(g.nodes[0].attrs["axis"], 1)
 
     def test_no_wgpu_import(self) -> None:
         code = "import sys, nn_wgsl.graph; sys.exit(1 if 'wgpu' in sys.modules else 0)"
