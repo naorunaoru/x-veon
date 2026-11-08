@@ -45,10 +45,10 @@ const CHECKPOINTS_DIR = './checkpoints';
 
 const SIZE_TO_WIDTH: Record<ModelSize, number> = { S: 16, M: 32, L: 64 };
 
-async function download(url: string, what: string): Promise<Response> {
+async function download(url: string, what: string, init?: RequestInit): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(url);
+    res = await fetch(url, init);
   } catch (e) {
     throw new Error(`Couldn't download ${what} (${(e as Error).message}).`);
   }
@@ -57,7 +57,7 @@ async function download(url: string, what: string): Promise<Response> {
 }
 
 async function fetchManifest(manifestUrl: string): Promise<Manifest> {
-  const res = await download(manifestUrl, 'the model list');
+  const res = await download(manifestUrl, 'the model list', { cache: 'no-cache' });
   const manifest = await res.json() as Manifest;
   if (!manifest || Object.keys(manifest).length === 0) throw new Error('The model list is empty.');
   return manifest;
@@ -78,7 +78,7 @@ async function loadRunner(key: string): Promise<ProgramRunner> {
     download(`${CHECKPOINTS_DIR}/${ref.file}`, `the model ${key}`).then((res) => res.json()),
     download(`${CHECKPOINTS_DIR}/${ref.weights.file}`, `the weights of ${key}`).then((res) => res.arrayBuffer()),
   ]);
-  const runner = ProgramRunner.create(device, parseProgram(json), weights);
+  const runner = await ProgramRunner.create(device, parseProgram(json), weights);
   console.log(`Loaded model ${key} (${precision}): epoch ${meta.epoch ?? '?'}, PSNR ${meta.val_psnr ?? '?'} dB`);
   return runner;
 }

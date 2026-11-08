@@ -44,7 +44,7 @@ export class ProgramRunner {
   }
 
   /** Checks the device against the program, uploads the weights and compiles every kernel once. */
-  static create(device: GPUDevice, program: WgslProgram, weights: ArrayBuffer): ProgramRunner {
+  static async create(device: GPUDevice, program: WgslProgram, weights: ArrayBuffer): Promise<ProgramRunner> {
     for (const feature of program.requires) {
       if (!device.features.has(feature)) throw new Error(`${program.precision} program needs the ${feature} feature`);
     }
@@ -56,15 +56,23 @@ export class ProgramRunner {
     if (weights.byteLength !== program.weights.bytes) {
       throw new Error(`the weights are ${weights.byteLength} bytes; ${program.model_key} expects ${program.weights.bytes}`);
     }
+    // Async, so that a kernel the backend can't compile rejects here with the compiler's message
+    // instead of every later submit failing silently into a black image.
+    const compiled = await Promise.all(program.kernels.map(async ({ name, code }) => {
+      try {
+        return await device.createComputePipelineAsync({
+          label: name,
+          layout: 'auto',
+          compute: { module: device.createShaderModule({ label: name, code }), entryPoint: 'main' },
+        });
+      } catch (e) {
+        throw new Error(`kernel ${name} failed to compile: ${(e as Error).message}`);
+      }
+    }));
     const kernels = new Map<string, Kernel>();
-    for (const { name, code } of program.kernels) {
-      const pipeline = device.createComputePipeline({
-        label: name,
-        layout: 'auto',
-        compute: { module: device.createShaderModule({ label: name, code }), entryPoint: 'main' },
-      });
-      kernels.set(name, { pipeline, layout: pipeline.getBindGroupLayout(0) });
-    }
+    program.kernels.forEach(({ name }, i) => {
+      kernels.set(name, { pipeline: compiled[i], layout: compiled[i].getBindGroupLayout(0) });
+    });
     // Buffers need a size > 0 and writeBuffer a multiple of 4 bytes.
     const data = new Uint8Array(Math.max(4, Math.ceil(weights.byteLength / 4) * 4));
     data.set(new Uint8Array(weights));

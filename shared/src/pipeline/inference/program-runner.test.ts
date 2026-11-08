@@ -41,7 +41,7 @@ function makeDevice(limits: Record<string, number> = {}) {
       return b;
     },
     createShaderModule: ({ code }: { code: string }) => ({ code }),
-    createComputePipeline: ({ compute }: { compute: { module: { code: string } } }) => {
+    createComputePipelineAsync: async ({ compute }: { compute: { module: { code: string } } }) => {
       kernels.push(compute.module.code);
       return { kernel: compute.module.code, getBindGroupLayout: () => ({}) };
     },
@@ -126,17 +126,17 @@ describe('ProgramRunner', () => {
     vi.stubGlobal('GPUBufferUsage', USAGE);
   });
 
-  it('compiles each kernel once across runs', () => {
+  it('compiles each kernel once across runs', async () => {
     const { device, kernels } = makeDevice();
-    const runner = ProgramRunner.create(device, program, weights);
+    const runner = await ProgramRunner.create(device, program, weights);
     runner.run(input(4), 4);
     runner.run(input(4), 4);
     expect(kernels).toEqual(['k0', 'k1', 'k2']);
   });
 
-  it('dispatches every step in order for the whole batch', () => {
+  it('dispatches every step in order for the whole batch', async () => {
     const { device, dispatches } = makeDevice();
-    const runner = ProgramRunner.create(device, program, weights);
+    const runner = await ProgramRunner.create(device, program, weights);
     const out = runner.run(input(4), 4) as unknown as FakeBuffer;
     expect(dispatches.map((d) => [d.kernel, ...d.workgroups, d.runCount])).toEqual([
       ['k0', 1, 1, 4, 4], ['k1', 4, 1, 8, 4], ['k1', 4, 1, 8, 4], ['k2', 3, 1, 4, 4],
@@ -145,9 +145,9 @@ describe('ProgramRunner', () => {
     expect(out.usage & USAGE.STORAGE).toBeTruthy();
   });
 
-  it('reuses its buffers for a smaller batch', () => {
+  it('reuses its buffers for a smaller batch', async () => {
     const { device, buffers } = makeDevice();
-    const runner = ProgramRunner.create(device, program, weights);
+    const runner = await ProgramRunner.create(device, program, weights);
     const first = runner.run(input(32), 32);
     const created = buffers.length;
     expect(runner.run(input(24), 24)).toBe(first);
@@ -155,10 +155,10 @@ describe('ProgramRunner', () => {
     for (const b of buffers) expect(b.destroy).not.toHaveBeenCalled();
   });
 
-  it('splits a batch whose tiles overflow maxStorageBufferBindingSize into sub-batches', () => {
+  it('splits a batch whose tiles overflow maxStorageBufferBindingSize into sub-batches', async () => {
     const limit = 10 * 2048 + 100; // the largest per-tile size is a1's 2048 bytes: 10 tiles fit
     const { device, dispatches } = makeDevice({ maxStorageBufferBindingSize: limit });
-    const runner = ProgramRunner.create(device, program, weights);
+    const runner = await ProgramRunner.create(device, program, weights);
     const inBuf = input(32);
     const out = runner.run(inBuf, 32);
 
@@ -186,21 +186,32 @@ describe('ProgramRunner', () => {
     }
   });
 
-  it('refuses a device whose limits are below the program requirements', () => {
+  it('refuses a device whose limits are below the program requirements', async () => {
     const { device } = makeDevice({ maxComputeWorkgroupStorageSize: 512 });
-    expect(() => ProgramRunner.create(device, program, weights)).toThrow(
+    await expect(ProgramRunner.create(device, program, weights)).rejects.toThrow(
       'device limits below program requirements: maxComputeWorkgroupStorageSize',
     );
   });
 
-  it('refuses weights of the wrong size', () => {
+  it('refuses weights of the wrong size', async () => {
     const { device } = makeDevice();
-    expect(() => ProgramRunner.create(device, program, new ArrayBuffer(256))).toThrow(/weights/);
+    await expect(ProgramRunner.create(device, program, new ArrayBuffer(256))).rejects.toThrow(/weights/);
   });
 
-  it('releases every buffer it created on destroy', () => {
+  it('rejects with the kernel name when a kernel fails to compile', async () => {
+    const { device } = makeDevice();
+    (device as unknown as Record<string, unknown>).createComputePipelineAsync = async ({ label }: { label: string }) => {
+      if (label === 'k1') throw new Error('expected ; at line 3');
+      return { getBindGroupLayout: () => ({}) };
+    };
+    await expect(ProgramRunner.create(device, program, weights)).rejects.toThrow(
+      'kernel k1 failed to compile: expected ; at line 3',
+    );
+  });
+
+  it('releases every buffer it created on destroy', async () => {
     const { device, buffers } = makeDevice();
-    const runner = ProgramRunner.create(device, program, weights);
+    const runner = await ProgramRunner.create(device, program, weights);
     runner.run(input(4), 4);
     runner.destroy();
     for (const b of buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
