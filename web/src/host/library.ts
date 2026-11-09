@@ -184,8 +184,12 @@ export function createWebLibrary(options: {
       cachedMethods: old?.cachedMethods ?? [],
     };
     await records.putFile(record);
-    persisted.set(id, record);
-    photos.set(id, { ...photo, edit, rating, facts });
+    // A thumbnail stored while this was written keeps its URL and stamp; this record may have replaced the stamp.
+    const stamp = persisted.get(id)?.thumbnailStamp;
+    const replaced = stamp !== undefined && stamp !== record.thumbnailStamp;
+    persisted.set(id, replaced ? { ...record, thumbnailStamp: stamp } : record);
+    photos.set(id, { ...(photos.get(id) ?? photo), edit, rating, facts });
+    if (replaced) await records.setThumbnailStamp(id, stamp);
   }
   async function saveFacts(id: string, facts: PhotoFacts): Promise<void> {
     assertDatabaseActive(options.dbName);
