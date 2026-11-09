@@ -6,6 +6,7 @@ import { useAppStore } from '@/app/store';
 import { CELL_GAP, COLUMN_STRIDE, maxColumns, shownIds } from '@/app/store/selection';
 import { isDefaultPhotoEdit } from '@/app/photo-edit';
 import { dismissBatch, exportMarks, useExportBatch } from '@/app/services/export-batch';
+import { setVisibleThumbnails } from '@/app/services/thumbnails';
 import { ExportFoot } from './ExportFoot';
 import { FilterMenu } from './FilterMenu';
 import './LibraryColumn.css';
@@ -48,6 +49,34 @@ export function LibraryColumn() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Tell the thumbnail scheduler which cells are on screen. Rebuilt when the set of cells changes;
+  // a hidden column has no cells and so reports none.
+  const cellsKey = hasFiles && columnWidth > 0 ? shown.map((f) => f.id).join('\n') : null;
+  useEffect(() => {
+    const root = cellsRef.current;
+    if (cellsKey === null || !root) return;
+    const cells = [...root.querySelectorAll<HTMLElement>('[data-id]')];
+    const intersecting = new Set<string>();
+    let reported: string | null = null;
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.id;
+        if (id === undefined) continue;
+        if (entry.isIntersecting) intersecting.add(id); else intersecting.delete(id);
+      }
+      const ids = cells.map((c) => c.dataset.id!).filter((id) => intersecting.has(id));
+      const key = ids.join('\n');
+      if (key === reported) return;
+      reported = key;
+      setVisibleThumbnails(ids);
+    }, { root });
+    for (const cell of cells) observer.observe(cell);
+    return () => {
+      observer.disconnect();
+      setVisibleThumbnails([]);
+    };
+  }, [cellsKey]);
 
   if (!hasFiles) return null;
   if (columnWidth === 0) {
@@ -108,6 +137,7 @@ export function LibraryColumn() {
               role="option"
               className="xv-cell"
               data-testid="column-cell"
+              data-id={f.id}
               aria-selected={selected.has(f.id)}
               data-current={current || undefined}
               data-rating={f.rating}

@@ -328,3 +328,37 @@ it('Escape closes the filter menu and returns focus to the trigger', () => {
   expect(screen.queryByRole('menu')).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
+
+it('reports the intersecting cells to the thumbnail scheduler, in order', async () => {
+  const thumbnails = await import('@/app/services/thumbnails');
+  const report = vi.spyOn(thumbnails, 'setVisibleThumbnails').mockImplementation(() => {});
+  let callback!: IntersectionObserverCallback;
+  const observed = new Set<Element>();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: IntersectionObserverCallback) { callback = cb; }
+    observe(el: Element) { observed.add(el); }
+    unobserve(el: Element) { observed.delete(el); }
+    disconnect() { observed.clear(); }
+  });
+  const fire = (...entries: { target: Element; isIntersecting: boolean }[]) =>
+    act(() => callback(entries as unknown as IntersectionObserverEntry[], {} as IntersectionObserver));
+  try {
+    const { unmount } = render(<LibraryColumn />);
+    const cells = screen.getAllByTestId('column-cell');
+    expect([...observed]).toEqual(cells);
+    fire({ target: cells[2], isIntersecting: true }, { target: cells[0], isIntersecting: true });
+    expect(report).toHaveBeenLastCalledWith(['a', 'c']);
+    fire({ target: cells[0], isIntersecting: false });
+    expect(report).toHaveBeenLastCalledWith(['c']);
+    // A filter drops cells: they are no longer observed, and the new observer reports afresh.
+    act(() => useAppStore.setState({ files: files.slice(0, 2) }));
+    expect(observed.size).toBe(2);
+    fire({ target: screen.getAllByTestId('column-cell')[1], isIntersecting: true });
+    expect(report).toHaveBeenLastCalledWith(['b']);
+    unmount();
+    expect(report).toHaveBeenLastCalledWith([]);
+  } finally {
+    vi.unstubAllGlobals();
+    report.mockRestore();
+  }
+});
