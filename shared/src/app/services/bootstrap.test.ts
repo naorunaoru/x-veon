@@ -11,12 +11,14 @@ const m = vi.hoisted(() => ({
   folderSwitchVersion: vi.fn(() => 0),
   openFolder: vi.fn(), flushPersistence: vi.fn(), onUnsavedChange: vi.fn(), unsavedEdits: vi.fn(() => []),
   startThumbnails: vi.fn(), stopThumbnails: vi.fn(),
+  startLiveThumbnail: vi.fn(), stopLiveThumbnail: vi.fn(),
 }));
 vi.mock('@/pipeline', () => ({ initPipeline: m.initPipeline }));
 vi.mock('./persistence', () => ({ restore: m.restore, flushPersistence: m.flushPersistence, onUnsavedChange: m.onUnsavedChange, unsavedEdits: m.unsavedEdits }));
 vi.mock('./processing', () => ({ setPipeline: m.setPipeline }));
 vi.mock('./library', () => ({ matchLensFor: m.matchLensFor, folderSwitchVersion: m.folderSwitchVersion, openFolder: m.openFolder, cleanupOrphans: m.cleanupOrphans }));
 vi.mock('./thumbnails', () => ({ startThumbnails: m.startThumbnails }));
+vi.mock('./live-thumbnail', () => ({ startLiveThumbnail: m.startLiveThumbnail }));
 
 import { useAppStore, type QueuedFile } from '@/app/store';
 import { initApp, startHostCoordination } from './bootstrap';
@@ -24,6 +26,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   m.openFolder.mockResolvedValue(undefined);
   m.startThumbnails.mockReturnValue(m.stopThumbnails);
+  m.startLiveThumbnail.mockReturnValue(m.stopLiveThumbnail);
   const host = fakeHost();
   host.display.probe = m.probeHdrDisplay;
   host.display.requestAccurateHeadroom = vi.fn();
@@ -138,6 +141,9 @@ it('wires folder and flush requests, reports summaries and releases subscription
   setHost(host);
   const stop = startHostCoordination();
   expect(m.startThumbnails).toHaveBeenCalledOnce();
+  expect(m.startLiveThumbnail).toHaveBeenCalledOnce();
+  // The live render's store listener must run before the scheduler's.
+  expect(m.startLiveThumbnail.mock.invocationCallOrder[0]).toBeLessThan(m.startThumbnails.mock.invocationCallOrder[0]);
   expect(host.library.reportUnsaved).toHaveBeenCalledWith([]);
   request({ id: 'A', name: 'A' });
   expect(m.openFolder).toHaveBeenCalledWith({ id: 'A', name: 'A' });
@@ -148,6 +154,7 @@ it('wires folder and flush requests, reports summaries and releases subscription
   stop();
   expect(stopFolder).toHaveBeenCalledOnce(); expect(stopFlush).toHaveBeenCalledOnce(); expect(stopUnsaved).toHaveBeenCalledOnce();
   expect(m.stopThumbnails).toHaveBeenCalledOnce();
+  expect(m.stopLiveThumbnail).toHaveBeenCalledOnce();
 });
 it('coordination supports a host without folder capabilities', () => {
   const stop = startHostCoordination();
