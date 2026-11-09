@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useAppStore, type QueuedFile } from '@/app/store';
 import { lensPickKey } from '@/app/store/lens';
-import { fromLibraryPhoto } from '@/app/store/photo';
+import { fromLibraryPhoto, processingKey } from '@/app/store/photo';
 import { thumbnailStamp } from '@/app/thumbnails/stamp';
 import { DEFAULT_LENS_EDIT } from '@/lib/lens/edit';
 import type { LensProfile } from '@/lib/lensfun-types';
 import { fakeHost, fakePhoto } from '@/test/fake-host';
 import { setHost } from './host';
-import { EDIT_QUIET_MS, setVisibleThumbnails, startThumbnails } from './thumbnails';
+import { EDIT_QUIET_MS, holdThumbnail, setVisibleThumbnails, startThumbnails } from './thumbnails';
 
 const m = vi.hoisted(() => ({
   isProcessing: vi.fn(() => false),
@@ -40,6 +40,8 @@ const start = () => { stop = startThumbnails({ render, now: () => Date.now() });
 const file = (id: string) => useAppStore.getState().files.find((f) => f.id === id)!;
 const patchFile = (id: string, patch: (f: QueuedFile) => Partial<QueuedFile>) =>
   useAppStore.setState((s) => ({ files: s.files.map((f) => (f.id === id ? { ...f, ...patch(f) } : f)) }));
+/** The open photo's current result is in place: nothing left for processing to do. */
+const processed = (f: QueuedFile): Partial<QueuedFile> => ({ status: 'done', processedKey: processingKey(f, useAppStore.getState()) });
 /** Lets the scheduler's promise chains settle. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
@@ -52,6 +54,7 @@ beforeEach(() => {
   setHost(host);
   const photos = ['a', 'b', 'c', 'd'].map((id) => ({ ...fromLibraryPhoto(fakePhoto(id)), sourceVersion: `v-${id}` }));
   useAppStore.setState({ files: photos, currentId: 'a', processingFileId: null, lensPicks: {}, initialized: true });
+  patchFile('a', processed);
 });
 afterEach(() => {
   stop?.();
@@ -133,6 +136,15 @@ it('waits while a photo processes and for a quiet period after an edit of the op
   await vi.advanceTimersByTimeAsync(EDIT_QUIET_MS - 1);
   expect(render).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
+  expect(rendered()).toEqual(['b']);
+});
+
+it('waits while the open photo still needs processing', () => {
+  patchFile('a', () => ({ status: 'queued' }));
+  start();
+  setVisibleThumbnails(['b']);
+  expect(render).not.toHaveBeenCalled();
+  patchFile('a', processed);
   expect(rendered()).toEqual(['b']);
 });
 
@@ -220,4 +232,30 @@ it('renders from the raw with the thumbnail decoder on the pipeline device by de
   expect(host.library.readRaw).toHaveBeenCalledWith('b');
   expect(m.renderBackgroundThumbnail).toHaveBeenCalledWith(expect.objectContaining({ id: 'b' }), {}, bytes, decoder, device);
   expect(host.library.putThumbnail).toHaveBeenCalledWith('b', jpeg, expect.any(String), 'v-b');
+});
+
+it('skips a held photo, even one already queued, until its hold is released', async () => {
+  start();
+  setVisibleThumbnails(['c', 'b', 'd']);
+  const release = holdThumbnail('b');
+  renders[0].resolve(jpeg);
+  await settle();
+  expect(rendered()).toEqual(['c', 'd']);
+  renders[1].resolve(jpeg);
+  await settle();
+  expect(rendered()).toEqual(['c', 'd']);
+  release();
+  expect(rendered()).toEqual(['c', 'd', 'b']);
+});
+
+it('needs every hold released; releasing one twice is harmless', () => {
+  start();
+  const first = holdThumbnail('b');
+  const second = holdThumbnail('b');
+  setVisibleThumbnails(['b']);
+  first();
+  first();
+  expect(render).not.toHaveBeenCalled();
+  second();
+  expect(rendered()).toEqual(['b']);
 });

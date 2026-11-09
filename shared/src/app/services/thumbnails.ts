@@ -1,10 +1,12 @@
 /**
  * Renders app thumbnails for the visible library tiles in the background: one photo at a time,
  * top to bottom, for photos whose stored thumbnail is missing or stale. The open photo is left to
- * its live render. Renders wait while a photo processes and while the open photo is being edited.
+ * its live render. Renders wait while a photo processes, while the open photo still needs
+ * processing, and while the open photo is being edited.
  */
 import { useAppStore, type AppState, type QueuedFile } from '@/app/store';
 import { lensPickKey } from '@/app/store/lens';
+import { needsProcessing } from '@/app/store/photo';
 import { renderBackgroundThumbnail } from '@/app/thumbnails/background';
 import { thumbnailStamp } from '@/app/thumbnails/stamp';
 import { effectiveLensEdit } from '@/lib/lens/edit';
@@ -34,11 +36,30 @@ interface Scheduler {
 let scheduler: Scheduler | null = null;
 /** Ids of the visible tiles, top to bottom. */
 let visible: readonly string[] = [];
+/** Photos another path is saving a thumbnail for, with how many holds each has. */
+const holds = new Map<string, number>();
 
 /** Reports the visible tiles' photo ids, top to bottom. Queued photos that left view are dropped. */
 export function setVisibleThumbnails(ids: readonly string[]): void {
   visible = [...ids];
   pump();
+}
+
+/**
+ * Keeps the scheduler off a photo, queued or not, until the returned release is called; holds nest.
+ * A render already started finishes.
+ */
+export function holdThumbnail(id: string): () => void {
+  holds.set(id, (holds.get(id) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const count = (holds.get(id) ?? 1) - 1;
+    if (count > 0) holds.set(id, count);
+    else holds.delete(id);
+    pump();
+  };
 }
 
 async function renderFromRaw(file: QueuedFile, picks: Record<string, LensProfile>): Promise<Blob> {
@@ -66,6 +87,7 @@ export function startThumbnails(deps: { render?: Render; now?: () => number } = 
     if (
       state.files !== before.files || state.currentId !== before.currentId || state.lensPicks !== before.lensPicks
       || state.processingFileId !== before.processingFileId || state.initialized !== before.initialized
+      || state.demosaicMethod !== before.demosaicMethod || state.modelSize !== before.modelSize
     ) pump();
   });
   pump();
@@ -81,7 +103,7 @@ function nextCandidate(state: AppState, failed: Scheduler['failed']): { file: Qu
   const byId = new Map(state.files.map((f) => [f.id, f]));
   for (const id of visible) {
     const file = byId.get(id);
-    if (!file || id === state.currentId) continue;
+    if (!file || id === state.currentId || holds.has(id)) continue;
     const stamp = thumbnailStamp(file);
     if (stamp === null || stamp === file.thumbnailStamp) continue;
     if (failed.has(id) && failed.get(id) === file.sourceVersion) continue;
@@ -95,12 +117,15 @@ function nextCandidate(state: AppState, failed: Scheduler['failed']): { file: Qu
   return null;
 }
 
-/** Starts the next render unless one runs, a photo processes, or the open photo was just edited. */
+/** Starts the next render unless one runs, a photo processes or the open photo is about to, or the open photo was just edited. */
 function pump(): void {
   const self = scheduler;
   if (!self || self.running !== null) return;
   const state = useAppStore.getState();
   if (!state.initialized || state.processingFileId !== null || isProcessing()) return;
+  // Opening a photo comes before its processing starts: don't take the gap.
+  const current = state.files.find((f) => f.id === state.currentId);
+  if (current && needsProcessing(current, state)) return;
   const wait = self.lastEdit + EDIT_QUIET_MS - self.now();
   if (wait > 0) {
     self.timer ??= setTimeout(() => {
