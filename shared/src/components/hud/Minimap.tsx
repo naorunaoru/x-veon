@@ -90,18 +90,13 @@ export function Minimap() {
       onLostPointerCapture={onPointerCancel}
       style={{ touchAction: 'none' }}
     >
-      {file.thumbnailUrl && (
-        <img
-          className="xv-minimap__img" src={file.thumbnailUrl} alt="" draggable={false}
-          style={{ left: m.imgX, top: m.imgY, width: m.imgW, height: m.imgH }}
-        />
-      )}
-      {live && (
-        <LiveThumbnailCanvas
-          className="xv-minimap__img"
-          style={{ left: m.imgX, top: m.imgY, width: m.imgW, height: m.imgH }}
-        />
-      )}
+      <div
+        className="xv-minimap__image"
+        style={{ left: m.imgX, top: m.imgY, width: m.imgW, height: m.imgH }}
+      >
+        {file.thumbnailUrl && <img className="xv-minimap__img" src={file.thumbnailUrl} alt="" draggable={false} />}
+        {live && <LiveThumbnailCanvas className="xv-minimap__img" />}
+      </div>
       <div
         className="xv-minimap__rect"
         style={{ left: m.rectX, top: m.rectY, width: m.rectW, height: m.rectH }}

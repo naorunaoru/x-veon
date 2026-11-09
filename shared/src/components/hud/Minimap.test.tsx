@@ -108,10 +108,10 @@ describe('Minimap', () => {
     const { container, rerender } = render(<Minimap />);
     expect(container.querySelector('canvas')).toBeNull();
     act(() => useLiveThumbnail.setState({ fileId: 'a' }));
-    const img = container.querySelector<HTMLElement>('img.xv-minimap__img')!;
-    const canvas = container.querySelector<HTMLElement>('canvas.xv-minimap__img')!;
-    expect(canvas).not.toBeNull();
-    for (const k of ['left', 'top', 'width', 'height'] as const) expect(canvas.style[k]).toBe(img.style[k]);
+    const group = container.querySelector<HTMLElement>('.xv-minimap__image')!;
+    expect(group.querySelector('img')).not.toBeNull();
+    expect(group.querySelector('canvas')).not.toBeNull();
+    for (const k of ['left', 'top', 'width', 'height'] as const) expect(group.style[k]).not.toBe('');
     act(() => useLiveThumbnail.setState({ fileId: null }));
     rerender(<Minimap />);
     expect(container.querySelector('canvas')).toBeNull();

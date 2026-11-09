@@ -149,7 +149,7 @@ export function LibraryColumn() {
               onClick={(e) => clickCell(f.id, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })}
             >
               {f.thumbnailUrl && <img src={f.thumbnailUrl} alt="" draggable={false} />}
-              {current && liveId === f.id &&<LiveThumbnailCanvas className="xv-cell__live" />}
+              {current && liveId === f.id && <LiveThumbnailCanvas className="xv-cell__live" />}
               {!isDefaultPhotoEdit(f.edit) && <span className="xv-cell__edited" />}
               {f.rating > 0 && <span className="xv-cell__stars" aria-hidden>{'★'.repeat(f.rating)}</span>}
               {f.rating < 0 && <span className="xv-cell__reject" aria-hidden>✕</span>}
