@@ -65,6 +65,16 @@ it('treats a missing or malformed rendered stamp as no rendered thumbnail', asyn
   for (const bad of ['0123456789ABCDEF', '0123', '0123456789abcdef\n']) { await fs.writeFile(path.join(dir, `${key}.rendered.stamp`), bad); expect(await cache.getRendered(key)).toBeNull(); }
   await fs.writeFile(path.join(dir, `${key}.rendered.stamp`), '0123456789abcdef'); await fs.rm(path.join(dir, `${key}.rendered.jpg`)); expect(await cache.getRendered(key)).toBeNull();
 });
+it('treats an unreadable rendered stamp as no rendered thumbnail instead of failing', async () => {
+  const cache = createCache({ dir }); const key = 'f'.repeat(64);
+  await cache.putRendered(key, new Uint8Array(3), '0123456789abcdef');
+  const stamp = path.join(dir, `${key}.rendered.stamp`);
+  await fs.rm(stamp); await fs.mkdir(stamp); expect(await cache.getRendered(key)).toBeNull();
+  await fs.rmdir(stamp); await fs.writeFile(stamp, '0123456789abcdef');
+  vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }));
+  expect(await cache.getRendered(key)).toBeNull();
+  expect(await cache.getRendered(key)).not.toBeNull();
+});
 it('counts rendered files toward the limit and evicts them with their key', async () => {
   const cache = createCache({ dir, limitBytes: 1024 }); const a = 'a'.repeat(64), b = 'b'.repeat(64);
   await cache.putRendered(a, new Uint8Array(600), '0123456789abcdef'); await new Promise(r => setTimeout(r, 10));

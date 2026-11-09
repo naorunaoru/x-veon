@@ -88,6 +88,7 @@ export function createCache(opts: { dir: string; limitBytes?: number }) {
       await put(file(key, 'rendered.jpg'), jpeg);
       await put(file(key, 'rendered.stamp'), stamp);
     },
+    // Optional, and read for every listed photo: anything unreadable is no rendered thumbnail.
     async getRendered(key: string): Promise<{ path: string; stamp: string } | null> {
       const image = file(key, 'rendered.jpg'), stampFile = file(key, 'rendered.stamp');
       try {
@@ -95,9 +96,8 @@ export function createCache(opts: { dir: string; limitBytes?: number }) {
         if (!/^[0-9a-f]{16}$/.test(stamp) || !(await fs.stat(image)).isFile()) return null;
         await Promise.all([touch(image), touch(stampFile)]);
         return { path: image, stamp };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw error;
+      } catch {
+        return null;
       }
     },
     // Kept outside PhotoFacts: null metadata can also mean extraction completed.
