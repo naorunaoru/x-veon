@@ -10,6 +10,7 @@ export interface ListingStamp extends StateStamp { scan: number }
 export const EXPORT_CHUNK_BYTES = 64_000_000;
 export const MAX_EXPORT_SIDE = 65_535;
 export const MAX_EXPORT_PIXELS = 200_000_000;
+export const MAX_THUMBNAIL_BYTES = 4_000_000;
 export type ExportReceipt = { outcome: 'written'; name: string; bytes: number; sha256: string; encodeMs: number } | { outcome: 'skipped'; name: string };
 export type ExportAvailability = { available: true } | { available: false; reason: string };
 export type ExportBegin = { v: 1; rid: number; op: 'exportBegin'; job: string; target: string; name: string; onExists: 'skip' | 'replace'; format: ExportFormat;
@@ -20,6 +21,7 @@ export type PortRequest =
   | { v: 1; rid: number; op: 'exportCommit' | 'exportCancel'; job: string }
   | { v: 1; rid: number; op: 'saveEdit'; id: PhotoId; edit: PhotoEdit; rating: Rating }
   | { v: 1; rid: number; op: 'saveFacts'; id: PhotoId; facts: PhotoFacts }
+  | { v: 1; rid: number; op: 'putThumbnail'; id: PhotoId; jpeg: ArrayBuffer; stamp: string; sourceVersion?: string }
   | { v: 1; rid: number; op: 'rescan' };
 export type PortReply = { v: 1; rid: number; ok: true; stamp?: StateStamp; receipt?: ExportReceipt; availability?: ExportAvailability } | { v: 1; rid: number; ok: false; error: string };
 export type PortEvent = { v: 1; event: 'facts'; activation: string; folder: FolderRef; photos: LibraryPhoto[] };
@@ -49,6 +51,8 @@ const id = (x: unknown): x is string => string(x) && /^[A-Za-z0-9_-]{22}$/.test(
 const jobId = (x: unknown) => typeof x === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(x);
 const side = (x: unknown) => Number.isInteger(x) && (x as number) >= 1 && (x as number) <= MAX_EXPORT_SIDE;
 const arrayBuffer = (x: unknown): x is ArrayBuffer => Object.prototype.toString.call(x) === '[object ArrayBuffer]';
+const thumbnailStamp = (x: unknown) => string(x) && /^[0-9a-f]{16}$/.test(x);
+const sourceVersion = (x: unknown) => string(x) && /^[a-f0-9]{64}$/.test(x);
 /** A file name inside the export folder: never a path, '.' or '..'. */
 export const isLeafName = (x: unknown): x is string => string(x) && x.length >= 1 && x.length <= 255 && !/[/\\\0]/.test(x) && x !== '.' && x !== '..';
 const receipt = (x: unknown) => record(x) && isLeafName(x.name) && (x.outcome === 'skipped' || (x.outcome === 'written' && count(x.bytes) && string(x.sha256) && /^[a-f0-9]{64}$/i.test(x.sha256) && number(x.encodeMs) && x.encodeMs >= 0));
@@ -121,8 +125,7 @@ function facts(x: unknown): x is PhotoFacts {
 }
 function photo(x: unknown): x is LibraryPhoto {
   return record(x) && id(x.id) && string(x.name) && string(x.originalName) && number(x.fileSize) && x.fileSize >= 0
-    && (x.sourceVersion === undefined || (typeof x.sourceVersion === 'string' && /^[a-f0-9]{64}$/.test(x.sourceVersion)))
-    && optional(x, 'thumbnailStamp', v => typeof v === 'string' && /^[0-9a-f]{16}$/.test(v))
+    && optional(x, 'sourceVersion', sourceVersion) && optional(x, 'thumbnailStamp', thumbnailStamp)
     && nullableString(x.thumbnailUrl) && edit(x.edit) && facts(x.facts) && rating(x.rating)
     && oneOf(x.editing, ['saved', 'session', 'view-only']) && nullableString(x.editingNote);
 }
@@ -149,6 +152,9 @@ export function isPortRequest(x: unknown): x is PortRequest {
   switch (x.op) {
     case 'saveEdit': return id(x.id) && edit(x.edit) && rating(x.rating);
     case 'saveFacts': return id(x.id) && facts(x.facts);
+    // JSON.stringify writes an ArrayBuffer as {}, so the envelope's cap never counts the JPEG bytes.
+    case 'putThumbnail': return id(x.id) && arrayBuffer(x.jpeg) && x.jpeg.byteLength >= 1 && x.jpeg.byteLength <= MAX_THUMBNAIL_BYTES
+      && thumbnailStamp(x.stamp) && optional(x, 'sourceVersion', sourceVersion);
     case 'rescan': case 'exportStatus': return true;
     case 'exportBegin': return jobId(x.job) && jobId(x.target) && oneOf(x.onExists, ['skip', 'replace']) && oneOf(x.format, ['avif', 'jpeg-hdr', 'tiff'])
       && isLeafName(x.name) && x.name.endsWith(`.${exportFormatInfo(x.format as ExportFormat).ext}`)

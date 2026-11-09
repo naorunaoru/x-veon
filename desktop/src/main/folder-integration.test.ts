@@ -19,7 +19,7 @@ import { openFolder, startLibraryWatching } from '@/app/services/library';
 import { initApp, startHostCoordination } from '@/app/services/bootstrap';
 import { startPersistence, unsavedEdits, cancelPhotoSave } from '@/app/services/persistence';
 import { shouldAutoProcess } from '@/app/hooks/useAutoProcess';
-vi.mock('@/app/services/processing', () => ({ discardResult: vi.fn(), setPipeline: vi.fn() }));
+vi.mock('@/app/services/processing', () => ({ discardResult: vi.fn(), setPipeline: vi.fn(), isProcessing: vi.fn(() => false) }));
 vi.mock('node:fs/promises', async importOriginal => { const original = await importOriginal<typeof import('node:fs/promises') & { default: typeof fs }>(); return { ...original, realpath: (...args: Parameters<typeof fs.realpath>) => original.default.realpath(...args) }; });
 vi.mock('@/pipeline', () => ({ initPipeline: vi.fn(async () => ({ models: { availableSizes: () => new Set(['S']), backend: 'test' } })) }));
 vi.mock('@/app/lens/lensfun', () => ({ matchLens: vi.fn(async () => null) }));

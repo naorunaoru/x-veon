@@ -126,6 +126,18 @@ it('bounds and validates state stamps, listing order and opaque source revisions
   }
 });
 
+describe('rendered thumbnail protocol', () => {
+  const put = { v: 1, rid: 1, op: 'putThumbnail', id: p.id, jpeg: new ArrayBuffer(3), stamp: '0123456789abcdef', sourceVersion: 'a'.repeat(64) };
+  it('accepts a JPEG of 1 byte to 4 MB, with or without a source version', () => {
+    const { sourceVersion: _, ...unversioned } = put;
+    for (const message of [put, unversioned, { ...put, jpeg: new ArrayBuffer(1) }, { ...put, jpeg: new ArrayBuffer(4_000_000) }]) expect(isPortRequest(message)).toBe(true);
+  });
+  it('rejects an empty or oversized buffer, a bad stamp and a bad source version', () => {
+    for (const patch of [{ jpeg: new ArrayBuffer(0) }, { jpeg: new ArrayBuffer(4_000_001) }, { jpeg: new Uint8Array(3) }, { stamp: '0123' }, { stamp: 'ABCDEF0123456789' }, { stamp: undefined },
+      { sourceVersion: 'x'.repeat(64) }, { sourceVersion: 'a'.repeat(65) }, { sourceVersion: null }, { id: 'wrong' }]) expect(isPortRequest({ ...put, ...patch })).toBe(false);
+  });
+});
+
 describe('export protocol', () => {
   const begin = { v: 1, rid: 1, op: 'exportBegin', job: 'job-0001', target: 'dest-001', name: 'a.avif', onExists: 'replace', format: 'avif', width: 2, height: 2, orientation: '', quality: 95, peakLuminance: 1000, planes: 1 };
   const chunk = { v: 1, rid: 2, op: 'exportChunk', job: 'job-0001', plane: 0, offset: 0, data: new ArrayBuffer(4) };

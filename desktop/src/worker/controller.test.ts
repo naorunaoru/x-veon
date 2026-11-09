@@ -238,3 +238,21 @@ it('ignores a relative legacy destination registration without stopping the work
  try { await expect(c.handleMain({ v: 1, kind: 'export-destination', token: 'dest-001', path: 'relative.avif' })).resolves.toBeUndefined(); expect(log).toHaveBeenCalledWith('Ignored a relative export destination'); }
  finally { log.mockRestore(); }
 });
+it('stores a rendered thumbnail without a save stamp, and the next facts event carries its stamped URL', async () => {
+ const item = { ...fakePhoto('a'.repeat(22)), sourceVersion: 'b'.repeat(64) }; const stored: unknown[][] = [];
+ const c = createWorkerController({ postToMain: () => {}, createLibrary: () => ({
+   async *list() { yield { photos: [structuredClone(item)], registry: [[item.id, '/photos/a.RAF']] as [string, string][] }; }, register() {}, setRoots() {}, async saveEdit() {}, async saveFacts() {},
+   async putRenderedThumbnail(...args) { stored.push(args); }, async thumbnail() { return { path: null, sourceVersion: item.sourceVersion, facts: item.facts }; },
+ }) });
+ await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
+ const [a, b] = ports(); await c.handleMain({ v: 1, kind: 'connect' }, [a]);
+ await c.handleMain({ v: 1, rid: 1, kind: 'list', path: '/photos', folderId: 'f', token: 't', activation: 't', purpose: 'open' });
+ await c.handleMain({ v: 1, kind: 'watch', path: '/photos', folderId: 'f', activation: 't' });
+ const stamp = '0123456789abcdef';
+ expect(await portRequest(b, { v: 1, rid: 2, op: 'putThumbnail', id: item.id, jpeg: new Uint8Array([1, 2, 3]).buffer, stamp, sourceVersion: item.sourceVersion })).toEqual({ v: 1, rid: 2, ok: true });
+ expect(stored).toEqual([[item.id, new Uint8Array([1, 2, 3]), stamp, item.sourceVersion]]);
+ const events: any[] = []; b.on('message', ({ data }) => { if (isPortEvent(data)) events.push(data); });
+ await c.handleMain({ v: 1, rid: 3, kind: 'thumbnail', id: item.id });
+ expect(events).toHaveLength(1);
+ expect(events[0].photos[0]).toMatchObject({ id: item.id, thumbnailUrl: `xveon-photo://thumb/${item.id}/${stamp}`, thumbnailStamp: stamp });
+});

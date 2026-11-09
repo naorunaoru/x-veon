@@ -5,6 +5,7 @@ import type { FolderRef, LibraryPhoto } from '@/host';
 import type { WorkerLibrary } from './library';
 import { createWorkerLibrary } from './library';
 import { listingFrames } from '../protocol/listing';
+import { photoUrl } from '../protocol/photo-url';
 import { isMainToWorker, isPortRequest, isPortReply, isPortEvent, isWorkerToMain } from '../protocol/rpc';
 import type { MainToWorker, PortRequest, PortReply, PortEvent, WorkerToMain } from '../protocol/rpc';
 
@@ -104,6 +105,16 @@ export function createWorkerController(opts: {
         case 'rescan': await replace(); break;
         case 'saveEdit': await mutate(message.id, () => getLibrary().saveEdit(message.id, message.edit, message.rating)); break;
         case 'saveFacts': await mutate(message.id, () => getLibrary().saveFacts(message.id, message.facts)); break;
+        case 'putThumbnail': {
+          const { id, stamp } = message;
+          await getLibrary().putRenderedThumbnail(id, new Uint8Array(message.jpeg), stamp, message.sourceVersion);
+          // A later facts event resends the snapshot's photo; the old URL would revert the tile.
+          for (const snapshot of snapshots.values()) {
+            const photo = snapshot.photos.get(id);
+            if (photo) snapshot.photos.set(id, { ...photo, thumbnailUrl: photoUrl('thumb', id, stamp), thumbnailStamp: stamp });
+          }
+          break;
+        }
       }
       const saved = message.op === 'saveEdit' || message.op === 'saveFacts';
       reply(target, { v: 1, rid, ok: true, ...(saved ? { stamp: { worker, revision: mutation } } : {}) });

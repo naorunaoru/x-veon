@@ -129,6 +129,10 @@ export function createLibraryWithClient(bridge: DesktopBridge) {
     async readRaw(id) { return (await fetch(photoUrl('raw', id))).arrayBuffer(); },
     async save(id, edit, rating, facts) { await client.request({ op: 'saveEdit', id, edit, rating }); void client.request({ op: 'saveFacts', id, facts }).catch(error => console.warn('Photo facts cache failed:', error)); },
     async saveFacts(id, facts) { await client.request({ op: 'saveFacts', id, facts }); },
+    async putThumbnail(id, jpeg, stamp, sourceVersion) {
+      await client.request({ op: 'putThumbnail', id, jpeg: await jpeg.arrayBuffer(), stamp, sourceVersion });
+      return photoUrl('thumb', id, stamp);
+    },
     reportUnsaved(edits) { inventory = edits; bridge.updateUnsaved(edits); },
     onFlushRequest(handler) { flush = handler; return () => { if (flush === handler) flush = undefined; }; },
     onFolderRequest(listener) { folderListeners.add(listener); return () => folderListeners.delete(listener); },
