@@ -6,8 +6,8 @@ function oetf(v: number): number {
 }
 
 /** Display-linear HWC RGB to 8-bit sRGB RGBA: OETF, clamp, round. */
-export function srgbBytes(hwc: Float32Array, width: number, height: number): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(width * height * 4);
+export function srgbBytes(hwc: Float32Array, width: number, height: number): Uint8ClampedArray<ArrayBuffer> {
+  const out = new Uint8ClampedArray(new ArrayBuffer(width * height * 4));
   for (let i = 0, n = width * height; i < n; i++) {
     out[i * 4] = Math.round(oetf(hwc[i * 3]) * 255);
     out[i * 4 + 1] = Math.round(oetf(hwc[i * 3 + 1]) * 255);
