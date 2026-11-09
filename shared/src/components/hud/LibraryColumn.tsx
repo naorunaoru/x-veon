@@ -7,8 +7,10 @@ import { CELL_GAP, COLUMN_STRIDE, maxColumns, shownIds } from '@/app/store/selec
 import { isDefaultPhotoEdit } from '@/app/photo-edit';
 import { dismissBatch, exportMarks, useExportBatch } from '@/app/services/export-batch';
 import { setVisibleThumbnails } from '@/app/services/thumbnails';
+import { useLiveThumbnail } from '@/app/services/live-thumbnail';
 import { ExportFoot } from './ExportFoot';
 import { FilterMenu } from './FilterMenu';
+import { LiveThumbnailCanvas } from './LiveThumbnailCanvas';
 import './LibraryColumn.css';
 
 export function LibraryColumn() {
@@ -24,6 +26,7 @@ export function LibraryColumn() {
   const toggleSelectAll = useAppStore((s) => s.toggleSelectAll);
   const setColumnWidth = useAppStore((s) => s.setColumnWidth);
   const toggleColumn = useAppStore((s) => s.toggleColumn);
+  const liveId = useLiveThumbnail((s) => s.fileId);
   const batch = useExportBatch((s) => s.batch);
   const marks = useMemo(() => exportMarks(batch), [batch]);
   // The width under the pointer while the edge is dragged; applied on release.
@@ -146,6 +149,7 @@ export function LibraryColumn() {
               onClick={(e) => clickCell(f.id, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })}
             >
               {f.thumbnailUrl && <img src={f.thumbnailUrl} alt="" draggable={false} />}
+              {current && liveId === f.id &&<LiveThumbnailCanvas className="xv-cell__live" />}
               {!isDefaultPhotoEdit(f.edit) && <span className="xv-cell__edited" />}
               {f.rating > 0 && <span className="xv-cell__stars" aria-hidden>{'★'.repeat(f.rating)}</span>}
               {f.rating < 0 && <span className="xv-cell__reject" aria-hidden>✕</span>}

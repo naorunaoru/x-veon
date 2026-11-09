@@ -26,6 +26,7 @@
   border-radius: var(--xv-radius-sm); overflow: hidden; background: var(--xv-muted); cursor: pointer;
 }
 .xv-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.xv-cell__live { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .xv-cell[data-current] { outline: 1.5px solid var(--xv-primary); outline-offset: 1px; }
 .xv-cell[aria-selected="true"]::after {
   content: ''; position: absolute; inset: 0; border-radius: inherit;
@@ -41,7 +42,8 @@
   position: absolute; left: 4px; bottom: 3px; font-size: 9px; line-height: 1;
   color: var(--xv-foreground); text-shadow: var(--xv-text-shadow); pointer-events: none;
 }
-.xv-cell[data-rating="-1"] img { opacity: 0.3; }
+.xv-cell[data-rating="-1"] img,
+.xv-cell[data-rating="-1"] .xv-cell__live { opacity: 0.3; }
 
 .xv-column__foot {
   height: 26px; padding: 4px 6px; border-top: 1px solid var(--xv-border);

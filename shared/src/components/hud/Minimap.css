@@ -5,7 +5,7 @@
 }
 .xv-minimap.is-dragging { cursor: grabbing; }
 .xv-minimap__img {
-  position: absolute; opacity: 0.7; object-fit: cover;
+  position: absolute; opacity: 0.7; object-fit: cover; display: block;
 }
 .xv-minimap__rect {
   position: absolute; border: 1px solid rgba(255, 255, 255, 0.9);

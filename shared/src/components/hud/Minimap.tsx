@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useAppStore } from '@/app/store';
+import { useLiveThumbnail } from '@/app/services/live-thumbnail';
 import { computeMinimap, minimapDragToPan } from '@/lib/minimap';
+import { LiveThumbnailCanvas } from './LiveThumbnailCanvas';
 import './Minimap.css';
 
 // Must match the .xv-minimap width/height in Minimap.css — the rect/img positions
@@ -16,6 +18,7 @@ export function Minimap() {
   const containerW = useAppStore((s) => s.viewContainerW);
   const containerH = useAppStore((s) => s.viewContainerH);
   const controls = useAppStore((s) => s.viewControls);
+  const live = useLiveThumbnail((s) => s.fileId !== null && s.fileId === file?.id);
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{
     pointerId: number; startX: number; startY: number;
@@ -24,7 +27,7 @@ export function Minimap() {
 
   const result = file?.result;
   const zoomedIn = scale > fitScale * 1.01;
-  if (!result || !file?.thumbnailUrl || !containerW || !containerH || !zoomedIn) return null;
+  if (!result || (!file?.thumbnailUrl && !live) || !containerW || !containerH || !zoomedIn) return null;
 
   const contentW = result.metadata.width;
   const contentH = result.metadata.height;
@@ -87,10 +90,18 @@ export function Minimap() {
       onLostPointerCapture={onPointerCancel}
       style={{ touchAction: 'none' }}
     >
-      <img
-        className="xv-minimap__img" src={file.thumbnailUrl} alt="" draggable={false}
-        style={{ left: m.imgX, top: m.imgY, width: m.imgW, height: m.imgH }}
-      />
+      {file.thumbnailUrl && (
+        <img
+          className="xv-minimap__img" src={file.thumbnailUrl} alt="" draggable={false}
+          style={{ left: m.imgX, top: m.imgY, width: m.imgW, height: m.imgH }}
+        />
+      )}
+      {live && (
+        <LiveThumbnailCanvas
+          className="xv-minimap__img"
+          style={{ left: m.imgX, top: m.imgY, width: m.imgW, height: m.imgH }}
+        />
+      )}
       <div
         className="xv-minimap__rect"
         style={{ left: m.rectX, top: m.rectY, width: m.rectW, height: m.rectH }}

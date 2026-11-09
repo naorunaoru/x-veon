@@ -1,7 +1,12 @@
 import { fromLibraryPhoto } from '@/app/store/photo';
 import { fakePhoto, defaultEdit } from '@/test/fake-host';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
+vi.mock('@/app/services/live-thumbnail', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/services/live-thumbnail')>(),
+  attachLiveCanvas: vi.fn(() => vi.fn()),
+}));
+import { attachLiveCanvas, useLiveThumbnail } from '@/app/services/live-thumbnail';
 import { Minimap } from './Minimap';
 import { useAppStore } from '@/app/store';
 import type { QueuedFile } from '@/app/store';
@@ -77,7 +82,9 @@ function interactiveMinimap() {
 }
 
 describe('Minimap', () => {
-  beforeEach(() =>
+  beforeEach(() => {
+    vi.mocked(attachLiveCanvas).mockClear();
+    useLiveThumbnail.setState({ fileId: null });
     useAppStore.setState({
       files: [fileWithResult()],
       currentId: 'a',
@@ -87,13 +94,36 @@ describe('Minimap', () => {
       viewContainerW: 800,
       viewContainerH: 600,
       viewControls: null,
-    }),
-  );
+    });
+  });
 
   it('renders the viewport rect when zoomed in past fit', () => {
     const { container } = render(<Minimap />);
     expect(container.querySelector('.xv-minimap')).not.toBeNull();
     expect(container.querySelector('.xv-minimap__rect')).not.toBeNull();
+  });
+
+  it('draws the live canvas at the image rect, only while the current photo is live', () => {
+    useLiveThumbnail.setState({ fileId: 'other' });
+    const { container, rerender } = render(<Minimap />);
+    expect(container.querySelector('canvas')).toBeNull();
+    act(() => useLiveThumbnail.setState({ fileId: 'a' }));
+    const img = container.querySelector<HTMLElement>('img.xv-minimap__img')!;
+    const canvas = container.querySelector<HTMLElement>('canvas.xv-minimap__img')!;
+    expect(canvas).not.toBeNull();
+    for (const k of ['left', 'top', 'width', 'height'] as const) expect(canvas.style[k]).toBe(img.style[k]);
+    act(() => useLiveThumbnail.setState({ fileId: null }));
+    rerender(<Minimap />);
+    expect(container.querySelector('canvas')).toBeNull();
+  });
+
+  it('renders with a live render and no thumbnailUrl', () => {
+    useAppStore.setState({ files: [{ ...fileWithResult(), thumbnailUrl: null }] });
+    const { container } = render(<Minimap />);
+    expect(container.firstChild).toBeNull();
+    act(() => useLiveThumbnail.setState({ fileId: 'a' }));
+    expect(container.querySelector('canvas')).not.toBeNull();
+    expect(container.querySelector('img')).toBeNull();
   });
 
   it('renders nothing at fit (not zoomed in)', () => {
