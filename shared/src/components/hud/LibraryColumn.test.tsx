@@ -22,7 +22,7 @@ import { LibraryColumn } from './LibraryColumn';
 const files = ['a', 'b', 'c'].map(id => ({ ...fromLibraryPhoto(fakePhoto(id)), status: 'done' as const, thumbnailUrl: `blob:${id}` }));
 beforeEach(() => {
   vi.mocked(attachLiveCanvas).mockClear();
-  useLiveThumbnail.setState({ fileId: null });
+  useLiveThumbnail.setState({ fileId: null, saving: new Set() });
   for (const mock of [startExport, cancelBatch, dismissBatch, retryJob]) vi.mocked(mock).mockClear();
   useExportBatch.setState({ batch: null });
   useAppStore.setState({ files, filter: 'all', currentId: 'a', selectedIds: ['a'], selectionAnchor: 'a', columnWidth: 1, lastColumnWidth: 1, initialized: true });
@@ -381,10 +381,35 @@ it('mounts the live canvas over the img of the current cell only while that phot
   expect(cells[0].querySelectorAll('canvas')).toHaveLength(1);
   expect(cells[0].querySelector('img')).not.toBeNull();
   expect(document.querySelectorAll('canvas')).toHaveLength(1);
-  expect(attachLiveCanvas).toHaveBeenCalledTimes(1);
+  expect(attachLiveCanvas).toHaveBeenCalledExactlyOnceWith(cells[0].querySelector('canvas'), 'a');
   const detach = vi.mocked(attachLiveCanvas).mock.results[0].value as ReturnType<typeof vi.fn>;
   act(() => useLiveThumbnail.setState({ fileId: null }));
   expect(document.querySelector('canvas')).toBeNull();
   expect(detach).toHaveBeenCalledTimes(1);
   unmount();
+});
+
+it('keeps a left photo\'s live canvas, still bound to it, until its save settles', () => {
+  render(<LibraryColumn />);
+  act(() => useLiveThumbnail.setState({ fileId: 'a' }));
+  const cells = screen.getAllByTestId('column-cell');
+  const canvasA = cells[0].querySelector('canvas');
+  const detachA = vi.mocked(attachLiveCanvas).mock.results[0].value as ReturnType<typeof vi.fn>;
+  // Switching to b while a is saved: a's canvas stays, unremounted.
+  act(() => {
+    useAppStore.getState().setCurrent('b');
+    useLiveThumbnail.setState({ fileId: null, saving: new Set(['a']) });
+  });
+  expect(cells[0].querySelector('canvas')).toBe(canvasA);
+  expect(cells[1].querySelector('canvas')).toBeNull();
+  expect(attachLiveCanvas).toHaveBeenCalledOnce();
+  expect(detachA).not.toHaveBeenCalled();
+  act(() => useLiveThumbnail.setState({ fileId: 'b' }));
+  expect(attachLiveCanvas).toHaveBeenLastCalledWith(cells[1].querySelector('canvas'), 'b');
+  expect(cells[0].querySelector('canvas')).toBe(canvasA);
+  // Saved: a's canvas goes; b's stays.
+  act(() => useLiveThumbnail.setState({ saving: new Set() }));
+  expect(cells[0].querySelector('canvas')).toBeNull();
+  expect(detachA).toHaveBeenCalledOnce();
+  expect(cells[1].querySelector('canvas')).not.toBeNull();
 });

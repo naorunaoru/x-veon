@@ -21,9 +21,11 @@ const m = vi.hoisted(() => ({
   lensRemapForFile: vi.fn(),
   holdThumbnail: vi.fn(),
   ensureLensPick: vi.fn(),
+  preloadThumbnail: vi.fn(),
 }));
 vi.mock('./processing', () => ({ acquireResult: m.acquireResult, getPipeline: m.getPipeline }));
 vi.mock('./thumbnails', () => ({ holdThumbnail: m.holdThumbnail }));
+vi.mock('@/app/thumbnails/preload', () => ({ preloadThumbnail: m.preloadThumbnail }));
 vi.mock('./lens-picks', () => ({ ensureLensPick: m.ensureLensPick }));
 vi.mock('@/pipeline/postprocess/downsample-gpu', () => ({ downsampleImage: m.downsampleImage }));
 vi.mock('@/renderer', () => ({ createRenderer: m.createRenderer, isWebGpuSupported: () => true }));
@@ -77,10 +79,18 @@ function canvas(width: number, height: number): HTMLCanvasElement {
   return c;
 }
 
-function attach(c: HTMLCanvasElement): () => void {
-  const detach = attachLiveCanvas(c);
+function attach(c: HTMLCanvasElement, fileId = 'a'): () => void {
+  const detach = attachLiveCanvas(c, fileId);
   stops.push(detach);
   return detach;
+}
+
+const rendererOf = (c: HTMLCanvasElement) => renderers.find((r) => r.canvas === c)!;
+/** Makes the next putThumbnail calls wait; resolve each with its URL. */
+function heldPuts(): ((url: string) => void)[] {
+  const puts: ((url: string) => void)[] = [];
+  (host.library.putThumbnail as Mock).mockImplementation(() => new Promise<string>((resolve) => puts.push(resolve)));
+  return puts;
 }
 
 function start(): () => void {
@@ -122,6 +132,7 @@ beforeEach(() => {
     return r;
   });
   m.encodeThumbnailJpeg.mockResolvedValue(jpeg);
+  m.preloadThumbnail.mockResolvedValue(undefined);
   m.lensRemapForFile.mockImplementation(lensFor);
   m.holdThumbnail.mockImplementation(() => {
     const release = vi.fn();
@@ -344,8 +355,10 @@ it('switching photos: saves the live photo at once while holding it, then frees 
   expect(host.library.putThumbnail).toHaveBeenCalledOnce();
 });
 
-it('switching photos: switching to a photo with a result makes it live at once', async () => {
-  attach(canvas(100, 100));
+it('switching photos: switching to a photo with a result makes it live at once, in the canvases bound to it only', async () => {
+  const tileA = canvas(100, 100), tileB = canvas(100, 100);
+  const detachA = attach(tileA, 'a');
+  attach(tileB, 'b');
   await settle();
   processed('a');
   processed('b', 'Rotate270');
@@ -354,13 +367,145 @@ it('switching photos: switching to a photo with a result makes it live at once',
   useAppStore.setState({ currentId: 'b' });
   const smallB = smalls()[1];
   expect(useLiveThumbnail.getState().fileId).toBe('b');
-  const [r] = renderers;
+  const r = rendererOf(tileB);
   expect(r.setImage).toHaveBeenLastCalledWith(smallB);
   expect(r.setViewport).toHaveBeenLastCalledWith(coverViewport({ width: 100, height: 100 }, smallB, 'Rotate270', 2));
+  expect(rendererOf(tileA).setImage.mock.calls).toEqual([[smallA]]);
   await settle();
   expect(host.library.putThumbnail).toHaveBeenCalledExactlyOnceWith('a', jpeg, expect.any(String), 'v-a');
+  // a's tile still shows it until the tile goes.
+  expect(smallA.texture.destroy).not.toHaveBeenCalled();
+  detachA();
   expect(smallA.texture.destroy).toHaveBeenCalledOnce();
   expect(smallB.texture.destroy).not.toHaveBeenCalled();
+});
+
+it('switching photos: a left photo keeps its canvases, drawn with its last frame, until its save settles', async () => {
+  const puts = heldPuts();
+  const tileA = canvas(100, 100), tileB = canvas(100, 100);
+  const detachA = attach(tileA, 'a');
+  attach(tileB, 'b');
+  await settle();
+  processed('a');
+  processed('b');
+  start();
+  const [smallA] = smalls();
+  useAppStore.setState({ currentId: 'b' });
+  expect(useLiveThumbnail.getState()).toEqual({ fileId: 'b', saving: new Set(['a']) });
+  await settle();
+  expect(host.library.putThumbnail).toHaveBeenCalledOnce();
+
+  // A canvas attached to the left photo meanwhile shows its last frame; edits to the open one don't reach it.
+  const late = canvas(50, 50);
+  const detachLate = attach(late, 'a');
+  await settle();
+  expect(rendererOf(late).setImage).toHaveBeenCalledExactlyOnceWith(smallA);
+  edit('b', 1.3);
+  for (const c of [tileA, late]) expect(rendererOf(c).setGrade).toHaveBeenCalledOnce();
+  observers[0].callback([{ contentRect: { width: 240, height: 90 } } as ResizeObserverEntry], {} as ResizeObserver);
+  expect(rendererOf(tileA).setViewport).toHaveBeenLastCalledWith(coverViewport({ width: 240, height: 90 }, smallA, 'Normal', 2));
+  expect(rendererOf(tileA).setImage.mock.calls).toEqual([[smallA]]);
+
+  puts[0]('thumb://a');
+  await settle();
+  expect(file('a').thumbnailUrl).toBe('thumb://a');
+  expect(useLiveThumbnail.getState()).toEqual({ fileId: 'b', saving: new Set() });
+  expect(releases[0]).toHaveBeenCalledOnce();
+  // Its canvases still hold the image until they go.
+  expect(smallA.texture.destroy).not.toHaveBeenCalled();
+  detachA();
+  detachLate();
+  expect(smallA.texture.destroy).toHaveBeenCalledOnce();
+});
+
+it('switching photos: a left photo that needs no save leaves at once', async () => {
+  attach(canvas(100, 100), 'a');
+  await settle();
+  processed('a');
+  start();
+  patchFile('a', (f) => ({ thumbnailStamp: thumbnailStamp(f)! }));
+  useAppStore.setState({ currentId: 'b' });
+  expect(useLiveThumbnail.getState()).toEqual({ fileId: null, saving: new Set() });
+  expect(m.holdThumbnail).not.toHaveBeenCalled();
+});
+
+it('switching photos: leaving a photo again while its first save runs keeps it until the last save settles', async () => {
+  const puts = heldPuts();
+  const tileA = canvas(100, 100);
+  attach(tileA, 'a');
+  await settle();
+  processed('a');
+  processed('b');
+  patchFile('b', (f) => ({ thumbnailStamp: thumbnailStamp(f)! }));
+  start();
+  useAppStore.setState({ currentId: 'b' });
+  await settle();
+  // Back to a, edit it, and leave it again before its first save is stored.
+  useAppStore.setState({ currentId: 'a' });
+  const second = smalls()[2];
+  expect(rendererOf(tileA).setImage).toHaveBeenLastCalledWith(second);
+  edit('a', 1.2);
+  useAppStore.setState({ currentId: 'b' });
+  expect(useLiveThumbnail.getState().saving).toEqual(new Set(['a']));
+  puts[0]('thumb://a1');
+  await settle();
+  expect(file('a').thumbnailUrl).toBe('thumb://a1');
+  expect(useLiveThumbnail.getState().saving).toEqual(new Set(['a']));
+  expect(host.library.putThumbnail).toHaveBeenCalledTimes(2);
+  puts[1]('thumb://a2');
+  await settle();
+  expect(file('a')).toMatchObject({ thumbnailUrl: 'thumb://a2', thumbnailStamp: thumbnailStamp(file('a')) });
+  expect(useLiveThumbnail.getState().saving).toEqual(new Set());
+  expect(rendererOf(tileA).setImage).toHaveBeenLastCalledWith(second);
+});
+
+it('saving: the stored URL reaches the tile only once it is decoded', async () => {
+  let decoded!: () => void;
+  m.preloadThumbnail.mockReturnValueOnce(new Promise<void>((resolve) => { decoded = resolve; }));
+  processed('a');
+  start();
+  useAppStore.setState({ currentId: 'b' });
+  await settle();
+  const stamp = thumbnailStamp(file('a'))!;
+  expect(m.preloadThumbnail).toHaveBeenCalledExactlyOnceWith(`thumb://a?${stamp}`);
+  expect(file('a').thumbnailStamp).toBeUndefined();
+  expect(useLiveThumbnail.getState().saving).toEqual(new Set(['a']));
+  decoded();
+  await settle();
+  expect(file('a')).toMatchObject({ thumbnailUrl: `thumb://a?${stamp}`, thumbnailStamp: stamp });
+  expect(useLiveThumbnail.getState().saving).toEqual(new Set());
+});
+
+it('switching photos: a left photo removed before its save runs is let go of, image and all', async () => {
+  processed('a');
+  start();
+  const [small] = smalls();
+  useAppStore.setState({ currentId: 'b' });
+  useAppStore.getState().removeFile('a');
+  await settle();
+  expect(host.library.putThumbnail).not.toHaveBeenCalled();
+  expect(useLiveThumbnail.getState().saving).toEqual(new Set());
+  expect(releases[0]).toHaveBeenCalledOnce();
+  expect(small.texture.destroy).toHaveBeenCalledOnce();
+});
+
+it('stopping mid-save: the save still settles and lets go of the left photo and its image', async () => {
+  const puts = heldPuts();
+  const detach = attach(canvas(100, 100), 'a');
+  await settle();
+  processed('a');
+  const stop = start();
+  const [small] = smalls();
+  useAppStore.setState({ currentId: 'b' });
+  await settle();
+  stop();
+  puts[0]('thumb://a');
+  await settle();
+  expect(file('a').thumbnailUrl).toBe('thumb://a');
+  expect(useLiveThumbnail.getState()).toEqual({ fileId: null, saving: new Set() });
+  expect(releases[0]).toHaveBeenCalledOnce();
+  detach();
+  expect(small.texture.destroy).toHaveBeenCalledOnce();
 });
 
 it('switching photos: a photo that never got a live render is not saved', async () => {
@@ -410,6 +555,7 @@ it('failures: a failed save warns, does not throw, and lets go of the photo and 
   await settle();
   expect(warn).toHaveBeenCalledOnce();
   expect(file('a').thumbnailStamp).toBeUndefined();
+  expect(useLiveThumbnail.getState().saving).toEqual(new Set());
   expect(releases[0]).toHaveBeenCalledOnce();
   expect(small.texture.destroy).toHaveBeenCalledOnce();
 });

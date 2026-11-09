@@ -15,8 +15,10 @@ const m = vi.hoisted(() => ({
   ensureLensPick: vi.fn(),
   renderBackgroundThumbnail: vi.fn(),
   thumbnailDecoder: vi.fn(),
+  preloadThumbnail: vi.fn(),
 }));
 vi.mock('./processing', () => ({ isProcessing: m.isProcessing, getPipeline: m.getPipeline }));
+vi.mock('@/app/thumbnails/preload', () => ({ preloadThumbnail: m.preloadThumbnail }));
 vi.mock('./lens-picks', () => ({ ensureLensPick: m.ensureLensPick }));
 vi.mock('@/app/thumbnails/background', () => ({ renderBackgroundThumbnail: m.renderBackgroundThumbnail }));
 vi.mock('@/pipeline/decode/raf-decoder', () => ({ thumbnailDecoder: m.thumbnailDecoder }));
@@ -49,6 +51,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   m.isProcessing.mockReturnValue(false);
+  m.preloadThumbnail.mockResolvedValue(undefined);
   renders = [];
   host = fakeHost({ putThumbnail: vi.fn(async (id: string, _jpeg: Blob, stamp: string) => `thumb://${id}?${stamp}`) });
   setHost(host);
@@ -178,6 +181,21 @@ it('stores the thumbnail through the host, then shows it on the tile', async () 
   expect(host.library.putThumbnail).toHaveBeenCalledWith('b', jpeg, stamp, 'v-b');
   expect(file('b')).toMatchObject({ thumbnailUrl: `thumb://b?${stamp}`, thumbnailStamp: stamp });
   expect(rendered()).toEqual(['b']);
+});
+
+it('shows a stored thumbnail on the tile only once it is decoded', async () => {
+  let decoded!: () => void;
+  m.preloadThumbnail.mockReturnValueOnce(new Promise<void>((resolve) => { decoded = resolve; }));
+  start();
+  setVisibleThumbnails(['b']);
+  const stamp = thumbnailStamp(file('b'))!;
+  renders[0].resolve(jpeg);
+  await settle();
+  expect(m.preloadThumbnail).toHaveBeenCalledExactlyOnceWith(`thumb://b?${stamp}`);
+  expect(file('b').thumbnailStamp).toBeUndefined();
+  decoded();
+  await settle();
+  expect(file('b')).toMatchObject({ thumbnailUrl: `thumb://b?${stamp}`, thumbnailStamp: stamp });
 });
 
 it('warns on a failed render or store, skips that photo while its source is unchanged, and moves on', async () => {

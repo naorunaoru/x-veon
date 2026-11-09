@@ -95,7 +95,7 @@ export function Minimap() {
         style={{ left: m.imgX, top: m.imgY, width: m.imgW, height: m.imgH }}
       >
         {file.thumbnailUrl && <img className="xv-minimap__img" src={file.thumbnailUrl} alt="" draggable={false} />}
-        {live && <LiveThumbnailCanvas className="xv-minimap__img" />}
+        {live && <LiveThumbnailCanvas className="xv-minimap__img" fileId={file.id} />}
       </div>
       <div
         className="xv-minimap__rect"

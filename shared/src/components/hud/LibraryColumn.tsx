@@ -27,6 +27,7 @@ export function LibraryColumn() {
   const setColumnWidth = useAppStore((s) => s.setColumnWidth);
   const toggleColumn = useAppStore((s) => s.toggleColumn);
   const liveId = useLiveThumbnail((s) => s.fileId);
+  const saving = useLiveThumbnail((s) => s.saving);
   const batch = useExportBatch((s) => s.batch);
   const marks = useMemo(() => exportMarks(batch), [batch]);
   // The width under the pointer while the edge is dragged; applied on release.
@@ -149,7 +150,8 @@ export function LibraryColumn() {
               onClick={(e) => clickCell(f.id, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })}
             >
               {f.thumbnailUrl && <img src={f.thumbnailUrl} alt="" draggable={false} />}
-              {current && liveId === f.id && <LiveThumbnailCanvas className="xv-cell__live" />}
+              {/* A left photo keeps its last live frame until its save puts the new thumbnail in the img. */}
+              {((current && liveId === f.id) || saving.has(f.id)) && <LiveThumbnailCanvas className="xv-cell__live" fileId={f.id} />}
               {!isDefaultPhotoEdit(f.edit) && <span className="xv-cell__edited" />}
               {f.rating > 0 && <span className="xv-cell__stars" aria-hidden>{'★'.repeat(f.rating)}</span>}
               {f.rating < 0 && <span className="xv-cell__reject" aria-hidden>✕</span>}

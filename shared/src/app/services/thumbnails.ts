@@ -8,6 +8,7 @@ import { useAppStore, type AppState, type QueuedFile } from '@/app/store';
 import { lensPickKey } from '@/app/store/lens';
 import { needsProcessing } from '@/app/store/photo';
 import { renderBackgroundThumbnail } from '@/app/thumbnails/background';
+import { preloadThumbnail } from '@/app/thumbnails/preload';
 import { thumbnailStamp } from '@/app/thumbnails/stamp';
 import { effectiveLensEdit } from '@/lib/lens/edit';
 import type { LensProfile } from '@/lib/lensfun-types';
@@ -149,6 +150,7 @@ async function run(self: Scheduler, file: QueuedFile, stamp: string, picks: Reco
     const latest = useAppStore.getState().files.find((f) => f.id === id);
     if (!latest || thumbnailStamp(latest) !== stamp) return;
     const url = await getHost().library.putThumbnail!(id, jpeg, stamp, sourceVersion);
+    await preloadThumbnail(url);
     useAppStore.getState().setRenderedThumbnail(id, url, stamp);
   } catch (error) {
     if (scheduler !== self) return;

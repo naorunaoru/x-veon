@@ -84,7 +84,7 @@ function interactiveMinimap() {
 describe('Minimap', () => {
   beforeEach(() => {
     vi.mocked(attachLiveCanvas).mockClear();
-    useLiveThumbnail.setState({ fileId: null });
+    useLiveThumbnail.setState({ fileId: null, saving: new Set() });
     useAppStore.setState({
       files: [fileWithResult()],
       currentId: 'a',
@@ -111,8 +111,10 @@ describe('Minimap', () => {
     const group = container.querySelector<HTMLElement>('.xv-minimap__image')!;
     expect(group.querySelector('img')).not.toBeNull();
     expect(group.querySelector('canvas')).not.toBeNull();
+    expect(attachLiveCanvas).toHaveBeenCalledExactlyOnceWith(group.querySelector('canvas'), 'a');
     for (const k of ['left', 'top', 'width', 'height'] as const) expect(group.style[k]).not.toBe('');
-    act(() => useLiveThumbnail.setState({ fileId: null }));
+    // A photo being saved after it was left keeps its tile's canvas, not the minimap's.
+    act(() => useLiveThumbnail.setState({ fileId: null, saving: new Set(['a']) }));
     rerender(<Minimap />);
     expect(container.querySelector('canvas')).toBeNull();
   });

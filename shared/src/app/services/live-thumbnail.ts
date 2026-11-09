@@ -1,13 +1,15 @@
 /**
  * The open photo's live render: a 1/6 copy of its processed image, drawn standard range into the
- * attached canvases (its library tile and the minimap) with every grade and lens change. It is
- * saved as the photo's thumbnail LIVE_SAVE_DELAY_MS after it became ready or was last edited,
+ * canvases attached for that photo (its library tile and the minimap) with every grade and lens change.
+ * It is saved as the photo's thumbnail LIVE_SAVE_DELAY_MS after it became ready or was last edited,
  * whichever is later, and when the user leaves the photo, if the stored thumbnail is missing or stale.
+ * A left photo's canvases keep showing its last frame until that save settles.
  */
 import { create } from 'zustand';
 import { useAppStore, type AppState, type QueuedFile } from '@/app/store';
 import { lensPickKey } from '@/app/store/lens';
 import { lensRemapForFile, type ReducedFrame } from '@/app/lens/remap';
+import { preloadThumbnail } from '@/app/thumbnails/preload';
 import { renderThumbnailJpeg, thumbnailGrade } from '@/app/thumbnails/render';
 import { thumbnailStamp } from '@/app/thumbnails/stamp';
 import { coverViewport } from '@/app/thumbnails/viewport';
@@ -27,8 +29,14 @@ export const LIVE_SAVE_DELAY_MS = 3000;
 /** The live render is 1/6 of the processed image, the size of a background thumbnail. */
 const LIVE_FACTOR = 6;
 
-/** Which photo has a live render now. */
-export const useLiveThumbnail = create<{ fileId: string | null }>()(() => ({ fileId: null }));
+/**
+ * Which photo has a live render now, and the photos left while their live render is being saved.
+ * A canvas attached for any of them has an image to show.
+ */
+export const useLiveThumbnail = create<{ fileId: string | null; saving: ReadonlySet<string> }>()(() => ({
+  fileId: null,
+  saving: new Set(),
+}));
 
 /** A small image; destroyed once it is dropped and no canvas or save uses it any more. */
 interface Small {
@@ -48,6 +56,8 @@ interface Live {
 
 /** An attached canvas whose renderer exists. */
 interface View {
+  /** The photo whose live render it shows. */
+  fileId: string;
   renderer: Renderer;
   /** The canvas's CSS size. */
   box: { width: number; height: number };
@@ -64,9 +74,11 @@ interface Service {
 
 let service: Service | null = null;
 let live: Live | null = null;
+/** Left photos whose live render is being saved, by id: their canvases show it until the save settles. */
+const leaving = new Map<string, Live>();
 const views = new Set<View>();
 /** Live saves run one after another, so two never store the same photo at once. */
-let saving: Promise<void> = Promise.resolve();
+let saves: Promise<void> = Promise.resolve();
 
 function retain(small: Small): void {
   small.users++;
@@ -92,6 +104,11 @@ function liveLens(file: QueuedFile, entry: Live, picks: Record<string, LensProfi
   const { source } = effectiveLensEdit(file.edit);
   if (typeof source === 'object') ensureLensPick(file.id, source.lensfun);
   return lensRemapForFile({ ...file, result: entry.result }, picks, reducedFrame(entry.small.image));
+}
+
+/** What a canvas attached for the photo shows: its live render, or the one being saved after it was left. */
+function shownFor(fileId: string): Live | undefined {
+  return live?.fileId === fileId ? live : leaving.get(fileId);
 }
 
 function viewportOf(view: View, entry: Live) {
@@ -131,7 +148,7 @@ function fire(self: Service): void {
 }
 
 /**
- * Makes the photo's live render from its processed result and shows it in every canvas.
+ * Makes the photo's live render from its processed result and shows it in the canvases attached for the photo.
  * False when no result matching the store's is published (between a run's publish and the store's update, or after eviction).
  */
 function build(self: Service, file: QueuedFile, picks: Record<string, LensProfile>): boolean {
@@ -153,18 +170,25 @@ function build(self: Service, file: QueuedFile, picks: Record<string, LensProfil
   if (previous) drop(previous.small);
   entry.lens = liveLens(file, entry, picks);
   if (useLiveThumbnail.getState().fileId !== file.id) useLiveThumbnail.setState({ fileId: file.id });
-  for (const view of views) draw(view, entry);
+  for (const view of views) if (view.fileId === file.id) draw(view, entry);
   touch(self);
   return true;
 }
 
-/** The live photo is no longer open: save it if needed, then free its image. */
+/** The live photo is no longer open: save it if needed, then free its image. Until the save settles, its canvases keep it. */
 function leave(self: Service, entry: Live): void {
   clearTimeout(self.timer);
   self.timer = undefined;
   live = null;
-  useLiveThumbnail.setState({ fileId: null });
-  requestSave(entry);
+  const { fileId } = entry;
+  const saved = requestSave(entry, () => {
+    // Left again meanwhile: the later save keeps it.
+    if (leaving.get(fileId) !== entry) return;
+    leaving.delete(fileId);
+    useLiveThumbnail.setState({ saving: new Set(leaving.keys()) });
+  });
+  if (saved) leaving.set(fileId, entry);
+  useLiveThumbnail.setState({ fileId: null, saving: new Set(leaving.keys()) });
   drop(entry.small);
 }
 
@@ -182,21 +206,24 @@ function saveTarget(fileId: string): { file: QueuedFile; stamp: string; picks: R
 }
 
 /**
- * Queues a save of the live render if it is needed. Until the save ends, the photo is held from
- * the background scheduler (so it can't overwrite this render with a binned one) and the image is kept.
+ * Queues a save of the live render if it is needed, and says whether it did. Until the save settles
+ * (stored, failed or found unneeded), the photo is held from the background scheduler (so it can't
+ * overwrite this render with a binned one) and the image is kept; then `settled` runs.
  */
-function requestSave(entry: Live): void {
+function requestSave(entry: Live, settled?: () => void): boolean {
   const library = getHost().library;
-  if (!library.putThumbnail || !saveTarget(entry.fileId)) return;
+  if (!library.putThumbnail || !saveTarget(entry.fileId)) return false;
   const release = holdThumbnail(entry.fileId);
   retain(entry.small);
-  saving = saving
+  saves = saves
     .then(() => save(entry, library))
     .finally(() => {
+      settled?.();
       unretain(entry.small);
       release();
     })
     .catch((error: unknown) => console.warn(`Saving the live thumbnail of ${entry.fileId} failed:`, error));
+  return true;
 }
 
 async function save(entry: Live, library: LibraryHost): Promise<void> {
@@ -208,6 +235,7 @@ async function save(entry: Live, library: LibraryHost): Promise<void> {
   const lens = lensRemapForFile({ ...file, result: entry.result }, picks, reducedFrame(image));
   const jpeg = await renderThumbnailJpeg(image, entry.result.exportData.orientation, file.edit, lens);
   const url = await library.putThumbnail!(file.id, jpeg, stamp, file.sourceVersion);
+  await preloadThumbnail(url);
   useAppStore.getState().setRenderedThumbnail(file.id, url, stamp);
 }
 
@@ -226,7 +254,8 @@ function update(self: Service, state: AppState, before: AppState | null): void {
   const entry = live;
   if (graded) entry.grade = thumbnailGrade(file.edit);
   if (lensed) entry.lens = liveLens(file, entry, state.lensPicks);
-  for (const { renderer } of views) {
+  for (const { fileId, renderer } of views) {
+    if (fileId !== entry.fileId) continue;
     if (graded) renderer.setGrade(entry.grade.cfg, entry.grade.ts);
     if (lensed) renderer.setLens(entry.lens);
     renderer.requestRender();
@@ -235,10 +264,10 @@ function update(self: Service, state: AppState, before: AppState | null): void {
 }
 
 /**
- * Draws the live render into a canvas, covering its CSS size, until the returned function is called.
- * Renders standard range whatever the display.
+ * Draws the photo's live render into a canvas, covering its CSS size, until the returned function is
+ * called; after the photo is left, the render being saved. Renders standard range whatever the display.
  */
-export function attachLiveCanvas(canvas: HTMLCanvasElement): () => void {
+export function attachLiveCanvas(canvas: HTMLCanvasElement, fileId: string): () => void {
   let box = { width: canvas.clientWidth, height: canvas.clientHeight };
   let view: View | null = null;
   let detached = false;
@@ -248,8 +277,9 @@ export function attachLiveCanvas(canvas: HTMLCanvasElement): () => void {
     box = { width: rect.width, height: rect.height };
     if (!view) return;
     view.box = box;
-    if (live && view.shown === live.small) {
-      view.renderer.setViewport(viewportOf(view, live));
+    const entry = shownFor(fileId);
+    if (entry && view.shown === entry.small) {
+      view.renderer.setViewport(viewportOf(view, entry));
       view.renderer.requestRender();
     }
   });
@@ -261,9 +291,10 @@ export function attachLiveCanvas(canvas: HTMLCanvasElement): () => void {
           renderer.dispose();
           return;
         }
-        view = { renderer, box, shown: null };
+        view = { fileId, renderer, box, shown: null };
         views.add(view);
-        if (live) draw(view, live);
+        const entry = shownFor(fileId);
+        if (entry) draw(view, entry);
       })
       .catch((error: unknown) => console.warn('The live thumbnail canvas failed:', error));
   }
