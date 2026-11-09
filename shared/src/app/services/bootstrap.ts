@@ -6,6 +6,7 @@ import {
 } from '@/app/services/persistence';
 import { matchLensFor, openFolder, folderSwitchVersion } from '@/app/services/library';
 import { getHost } from './host';
+import { startThumbnails } from './thumbnails';
 
 /** Initialise the pipeline and restore the library; `signal.cancelled` stops the store writes. */
 export async function initApp(signal: { cancelled: boolean }): Promise<void> {
@@ -57,7 +58,7 @@ export async function initApp(signal: { cancelled: boolean }): Promise<void> {
   }
 }
 
-/** Register optional host controls for this mounted app and release them together. */
+/** Register optional host controls and the thumbnail scheduler for this mounted app, and release them together. */
 export function startHostCoordination(): () => void {
   const library = getHost().library;
   const report = (entries: UnsavedEdit[]) => library.reportUnsaved?.(
@@ -69,9 +70,11 @@ export function startHostCoordination(): () => void {
   const stopFlush = library.onFlushRequest?.(flushPersistence);
   const stopUnsaved = library.reportUnsaved ? onUnsavedChange(report) : undefined;
   report(unsavedEdits());
+  const stopThumbnails = startThumbnails();
   return () => {
     stopFolder?.();
     stopFlush?.();
     stopUnsaved?.();
+    stopThumbnails();
   };
 }

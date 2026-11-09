@@ -10,17 +10,20 @@ const m = vi.hoisted(() => ({
   cleanupOrphans: vi.fn(),
   folderSwitchVersion: vi.fn(() => 0),
   openFolder: vi.fn(), flushPersistence: vi.fn(), onUnsavedChange: vi.fn(), unsavedEdits: vi.fn(() => []),
+  startThumbnails: vi.fn(), stopThumbnails: vi.fn(),
 }));
 vi.mock('@/pipeline', () => ({ initPipeline: m.initPipeline }));
 vi.mock('./persistence', () => ({ restore: m.restore, flushPersistence: m.flushPersistence, onUnsavedChange: m.onUnsavedChange, unsavedEdits: m.unsavedEdits }));
 vi.mock('./processing', () => ({ setPipeline: m.setPipeline }));
 vi.mock('./library', () => ({ matchLensFor: m.matchLensFor, folderSwitchVersion: m.folderSwitchVersion, openFolder: m.openFolder, cleanupOrphans: m.cleanupOrphans }));
+vi.mock('./thumbnails', () => ({ startThumbnails: m.startThumbnails }));
 
 import { useAppStore, type QueuedFile } from '@/app/store';
 import { initApp, startHostCoordination } from './bootstrap';
 beforeEach(() => {
   vi.resetAllMocks();
   m.openFolder.mockResolvedValue(undefined);
+  m.startThumbnails.mockReturnValue(m.stopThumbnails);
   const host = fakeHost();
   host.display.probe = m.probeHdrDisplay;
   host.display.requestAccurateHeadroom = vi.fn();
@@ -134,6 +137,7 @@ it('wires folder and flush requests, reports summaries and releases subscription
   m.onUnsavedChange.mockReturnValue(stopUnsaved);
   setHost(host);
   const stop = startHostCoordination();
+  expect(m.startThumbnails).toHaveBeenCalledOnce();
   expect(host.library.reportUnsaved).toHaveBeenCalledWith([]);
   request({ id: 'A', name: 'A' });
   expect(m.openFolder).toHaveBeenCalledWith({ id: 'A', name: 'A' });
@@ -143,6 +147,7 @@ it('wires folder and flush requests, reports summaries and releases subscription
   expect(host.library.reportUnsaved).toHaveBeenLastCalledWith([{ id: 'a', name: 'a', folder: { id: 'A', name: 'A' }, error: 'disk full' }]);
   stop();
   expect(stopFolder).toHaveBeenCalledOnce(); expect(stopFlush).toHaveBeenCalledOnce(); expect(stopUnsaved).toHaveBeenCalledOnce();
+  expect(m.stopThumbnails).toHaveBeenCalledOnce();
 });
 it('coordination supports a host without folder capabilities', () => {
   const stop = startHostCoordination();
