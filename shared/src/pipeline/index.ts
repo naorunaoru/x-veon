@@ -1,16 +1,14 @@
 import { decodeRaw, initWasm } from './decode/raf-decoder';
 import type { PreparedCfa, RawMeta } from './types';
-import { channelClips, makeChannelMasks, visibleRect } from './preprocess/preprocessor';
+import { channelClips, makeChannelMasks } from './preprocess/preprocessor';
 import { models } from './inference';
 import { strategyFor, destroyDemosaicPool, type DemosaicInput } from './demosaic';
-import { buildColorMatrix } from './postprocess/postprocessor';
 import { gpuPostprocess } from './postprocess/postprocess-gpu';
-import { estimateColorTemperature } from './color-temperature';
+import { buildResultMeta, postprocessInputs } from './result-meta';
 import { PATCH_SIZE } from './constants';
 import { getDevice, setSharedDevice } from '@/gpu/device';
 import type { DemosaicMethod, GpuImage, ModelSize, ProcessingResultMeta } from '@/lib/types';
 import { isMethodValidForCfa } from '@/lib/catalog';
-import { fujiFrameCentre } from '@/lib/lens/fuji-tables';
 import type { PipelineContext, ProcessOptions } from './context';
 
 export type { PipelineContext, ProcessOptions } from './context';
@@ -76,21 +74,8 @@ export async function processRaw(
     console.log(`CFA: ${cfaType} (period=${period}, shift=dy${dy} dx${dx})`);
     console.log(`WP calibration: metadata=[${Array.from(raw.whiteLevels)}] calibrated=[${Array.from(prepared.whiteLevels)}] black=[${Array.from(raw.blackLevels)}]`);
 
-    // 6. WB coefficients (normalize to G=1, applied post-demosaic on GPU)
-    const wb = new Float32Array([
-      raw.wbCoeffs[0] / raw.wbCoeffs[1],
-      1.0,
-      raw.wbCoeffs[2] / raw.wbCoeffs[1],
-    ]);
-
-    // 7. Per-channel clip thresholds (all 0.96 after per-colour normalization)
-    const clipNorm = channelClips();
-    // WB-scaled clips for GPU postprocessor (HL recovery operates on WB'd data)
-    const clipsWb: [number, number, number] = [
-      clipNorm[0] * wb[0], clipNorm[1] * wb[1], clipNorm[2] * wb[2],
-    ];
-
     // 9. Demosaic through the strategy for the requested method
+    const clipNorm = channelClips();
     const startTime = Date.now();
     // Label the result with the models actually loaded, not with the requested size.
     const resolved = method === 'neural-net' ? await ctx.models.activate(cfaType, options.model ?? null, options.modelSize) : null;
@@ -127,14 +112,15 @@ export async function processRaw(
     if (options.timings) options.timings.demosaicMs = performance.now() - demosaicStart;
 
     // 10. GPU postprocess: WB → highlight recovery → CC → DR → RGBA (+ clip ratio in alpha)
-    // If matrix construction fails before transfer, release the strategy output.
-    let ccMatrix: Float32Array | null;
+    // If the inputs fail to build before transfer, release the strategy output.
+    let inputs: ReturnType<typeof postprocessInputs>;
     try {
-      ccMatrix = raw.xyzToCam ? buildColorMatrix(raw.xyzToCam) : null;
+      inputs = postprocessInputs(raw);
     } catch (error) {
       if (!(demosaiced.rgb instanceof Float32Array)) demosaiced.rgb.buffer.destroy();
       throw error;
     }
+    const { wb, clipsWb, ccMatrix } = inputs;
     // gpuPostprocess consumes a GPU input on both success and failure.
     const gpuResult = await gpuPostprocess(
       ctx.device, demosaiced.rgb, visWidth, visHeight,
@@ -143,52 +129,17 @@ export async function processRaw(
     ownedOutput = { texture: gpuResult.texture, width: visWidth, height: visHeight };
     const inferenceTime = (Date.now() - startTime) / 1000;
 
-    // 11. Compute final display dimensions (after orientation)
-    const orientation = raw.orientation;
-    const swap = orientation === 'Rotate90' || orientation === 'Rotate270';
-    const finalWidth = swap ? visHeight : visWidth;
-    const finalHeight = swap ? visWidth : visHeight;
-
-    // 12. Estimate illuminant color temperature and tint from WB + color matrix
-    const { temp: colorTemp, tint } = estimateColorTemperature(wb, raw.camToXyz);
-
-    const meta: ProcessingResultMeta = {
-      exportData: {
-        width: visWidth,
-        height: visHeight,
-        xyzToCam: null,  // CC already applied on GPU
-        wbCoeffs: wb,
-        camToXyz: raw.camToXyz,
-        orientation,
-      },
-      metadata: {
-        make: raw.make,
-        model: raw.model,
-        width: finalWidth,
-        height: finalHeight,
-        tileCount: demosaiced.tileCount,
-        inferenceTime,
-        backend: method === 'neural-net' ? (ctx.models.backend ?? 'unknown') : method,
-        exposureBias: raw.exposureBias,
-        lensModel: raw.lensModel,
-        focalLength: raw.focalLength,
-        fNumber: raw.fNumber,
-        colorTemp,
-        tint,
-        modelSize: method === 'neural-net' ? modelSize : undefined,
-        modelIdentity: resolved?.model,
-        cfaType,
-        modelNote: resolved?.note,
-        fujiCorrection: raw.fujiLens
-          ? {
-              distortion: raw.fujiLens.distortion,
-              ca: raw.fujiLens.ca,
-              vignetting: raw.fujiLens.vignetting,
-              centre: fujiFrameCentre(raw.fujiLens.frame, raw.width, raw.height, visibleRect(raw.width, raw.height, raw.crops)),
-            }
-          : undefined,
-      },
-    };
+    // 11-12. Result metadata: final dimensions, colour temperature, lens fields
+    const meta = buildResultMeta(raw, { width: visWidth, height: visHeight }, wb, {
+      method,
+      tileCount: demosaiced.tileCount,
+      inferenceTime,
+      backend: method === 'neural-net' ? (ctx.models.backend ?? 'unknown') : method,
+      cfaType,
+      modelSize: method === 'neural-net' ? modelSize : undefined,
+      modelIdentity: resolved?.model,
+      modelNote: resolved?.note,
+    });
 
     const gpu: GpuImage = { texture: gpuResult.texture, width: visWidth, height: visHeight };
     const image = { gpu, meta, method, dispose: () => gpu.texture.destroy() };
