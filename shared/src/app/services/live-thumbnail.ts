@@ -155,10 +155,11 @@ function build(self: Service, file: QueuedFile, picks: Record<string, LensProfil
   const lease = acquireResult(file.id);
   if (!lease) return false;
   const { meta: result, gpu } = lease.image;
-  const grade = thumbnailGrade(file.edit);
+  let grade: ReturnType<typeof thumbnailGrade>;
   let image: GpuImage;
   try {
     if (result !== file.result) return false;
+    grade = thumbnailGrade(file.edit);
     image = downsampleImage(getPipeline().device, gpu, LIVE_FACTOR);
   } finally {
     lease.release();

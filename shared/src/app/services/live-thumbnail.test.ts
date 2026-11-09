@@ -33,6 +33,10 @@ vi.mock('@/app/thumbnails/jpeg', async (original) => ({
   ...(await original<typeof import('@/app/thumbnails/jpeg')>()), encodeThumbnailJpeg: m.encodeThumbnailJpeg,
 }));
 vi.mock('@/app/lens/remap', () => ({ lensRemapForFile: m.lensRemapForFile }));
+vi.mock('@/app/thumbnails/render', async (original) => {
+  const actual = await original<typeof import('@/app/thumbnails/render')>();
+  return { ...actual, thumbnailGrade: vi.fn(actual.thumbnailGrade) };
+});
 
 type Mock = ReturnType<typeof vi.fn>;
 interface FakeRenderer {
@@ -558,6 +562,17 @@ it('failures: a failed save warns, does not throw, and lets go of the photo and 
   expect(useLiveThumbnail.getState().saving).toEqual(new Set());
   expect(releases[0]).toHaveBeenCalledOnce();
   expect(small.texture.destroy).toHaveBeenCalledOnce();
+});
+
+it('failures: a grade that throws while the live render is made still releases the processed result', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.mocked(thumbnailGrade).mockImplementationOnce(() => { throw new Error('bad look'); });
+  processed('a');
+  start();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(leases).toHaveLength(1);
+  expect(leases[0].release).toHaveBeenCalledOnce();
+  expect(useLiveThumbnail.getState().fileId).toBeNull();
 });
 
 it('failures: without putThumbnail the live render is drawn but never saved', async () => {
