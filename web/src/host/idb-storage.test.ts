@@ -130,6 +130,20 @@ it('a facts merge leaves a sidecar record without a legacy edit method', async (
   expect(fromRecord(merged, null).edit.demosaicMethod).toBeNull();
 });
 
+it('stores a thumbnail stamp that survives save and a facts merge, and reads as absent on old records', async () => {
+  const storage = createFileStorage('thumbnail-stamp');
+  const p = fakePhoto();
+  const first = toRecord(p, defaultEdit(), 0, p.facts, 1);
+  await storage.putFile(first);
+  await storage.setThumbnailStamp(p.id, '0123456789abcdef');
+  const [stored] = await storage.getAllFiles();
+  expect(fromRecord(stored, null).thumbnailStamp).toBe('0123456789abcdef');
+  expect(toRecord(p, defaultEdit(), 1, p.facts, 1, stored).thumbnailStamp).toBe('0123456789abcdef');
+  expect((await storage.mergeFacts(p.id, p.facts)).thumbnailStamp).toBe('0123456789abcdef');
+  expect(fromRecord(first, null).thumbnailStamp).toBeUndefined();
+  await expect(storage.setThumbnailStamp('missing', '0123456789abcdef')).rejects.toThrow();
+});
+
 it('round-trips the lens block and reads an old record as absent', () => {
   const lens = { ...DEFAULT_LENS_EDIT, ca: false, source: { lensfun: { file: 'misc.json', model: '23mmF1.4XM' } } };
   const record = toRecord(fakePhoto(), { ...defaultEdit(), lens }, 0, fakePhoto().facts, 1);

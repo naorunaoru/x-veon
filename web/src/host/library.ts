@@ -198,6 +198,25 @@ export function createWebLibrary(options: {
     const photo = photos.get(id);
     if (photo) photos.set(id, { ...photo, facts });
   }
+  async function putThumbnail(id: string, jpeg: Blob, stamp: string): Promise<string> {
+    assertDatabaseActive(options.dbName);
+    const gone = () => clearing || removed.has(id) || !photos.has(id);
+    if (gone()) throw new Error('Photo is no longer in the library.');
+    await imports.get(id);
+    assertDatabaseActive(options.dbName);
+    if (gone()) throw new Error('Photo is no longer in the library.');
+    // The stamp follows the file, so a crash in between only costs a re-render.
+    await opfs.writeThumbnail(id, jpeg);
+    await records.setThumbnailStamp(id, stamp);
+    const photo = photos.get(id);
+    if (gone() || !photo) throw new Error('Photo is no longer in the library.');
+    const url = URL.createObjectURL(jpeg);
+    const previous = persisted.get(id);
+    if (previous) persisted.set(id, { ...previous, thumbnailStamp: stamp });
+    photos.set(id, { ...photo, thumbnailUrl: url, thumbnailStamp: stamp });
+    release([photo]);
+    return url;
+  }
   async function remove(id: string): Promise<void> {
     assertDatabaseActive(options.dbName);
     removed.add(id);
@@ -245,6 +264,7 @@ export function createWebLibrary(options: {
       if (!bytes) throw new Error('RAW file not found in storage. Please re-add this file.');
       return bytes;
     },
+    putThumbnail: (id, jpeg, stamp) => track(putThumbnail(id, jpeg, stamp)),
     saveFacts: (id, facts) => track(saveFacts(id, facts)),
     save: (id, edit, rating, facts) => track(save(id, edit, rating, facts)),
     remove: (id) => track(remove(id)),
