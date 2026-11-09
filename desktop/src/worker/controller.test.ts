@@ -55,7 +55,7 @@ it('rejects malformed boundary data and invalid connect port counts', async () =
 });
 it('cancels a listing while its library iterator is pending without emitting a partial result', async () => {
   let release!: () => void; const wait = new Promise<void>(r => { release = r; }); const messages: unknown[] = [];
-  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({ async *list() { await wait; yield { photos: [], registry: [] }; }, register() {}, setRoots() {}, saveEdit: async () => {}, saveFacts: async () => {}, thumbnail: async () => ({ path: null, facts: null }) }) });
+  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({ async *list() { await wait; yield { photos: [], registry: [] }; }, register() {}, setRoots() {}, saveEdit: async () => {}, saveFacts: async () => {}, thumbnail: async () => ({ path: null, facts: null }), putRenderedThumbnail: async () => {} }) });
   await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
   const pending = c.handleMain({ v: 1, rid: 1, kind: 'list', path: '/photos', folderId: 'f', token: 't', activation: 't', purpose: 'open' });
   await c.handleMain({ v: 1, kind: 'cancel-list', token: 't' }); release(); await pending;
@@ -94,7 +94,7 @@ function heldListings() {
       await new Promise<void>(release => scans.push({ release }));
       yield { photos: [photo], registry: [[photo.id, '/photos/a.RAF']] as [string, string][] };
     }, register() {}, setRoots() {}, async saveEdit(_id, next) { edit = next; },
-    async saveFacts(_id, next) { facts = next; }, async thumbnail() { facts = { ...facts, metadata: { camera: 'extracted', lensModel: '', focalLength: 0, fNumber: 0 } }; return { path: null, facts }; },
+    async saveFacts(_id, next) { facts = next; }, async putRenderedThumbnail() {}, async thumbnail() { facts = { ...facts, metadata: { camera: 'extracted', lensModel: '', focalLength: 0, fNumber: 0 } }; return { path: null, facts }; },
   }) });
   return { controller, scans, published, setEdit(next: typeof edit) { edit = next; } };
 }
@@ -166,7 +166,7 @@ it.each(['thumbnail', 'saveEdit'] as const)('lists B promptly while unrelated A 
  const messages: any[] = [];
  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({
    async *list() { yield { photos: [], registry: [] }; }, register() {}, setRoots() {},
-   async saveEdit() { started(); await gate; }, async saveFacts() {}, async thumbnail() { started(); await gate; return { path: null, facts: null }; },
+   async saveEdit() { started(); await gate; }, async saveFacts() {}, async putRenderedThumbnail() {}, async thumbnail() { started(); await gate; return { path: null, facts: null }; },
  }) });
  await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
  await c.handleMain({ v: 1, kind: 'register', entries: [['a'.repeat(22), '/A/a.RAF']] });
@@ -191,7 +191,7 @@ it('does not carry thumbnail metadata across a RAW source revision', async () =>
  const messages: any[] = []; const item = { ...fakePhoto('a'.repeat(22)), sourceVersion: 'b'.repeat(64) };
  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({
    async *list() { yield { photos: [item], registry: [[item.id, '/photos/a.RAF']] as [string, string][] }; }, register() {}, setRoots() {}, async saveEdit() {}, async saveFacts() {},
-   async thumbnail() { return { path: null, sourceVersion: 'a'.repeat(64), facts: { ...item.facts, metadata: { camera: 'old RAW', lensModel: '', focalLength: 0, fNumber: 0 } } }; },
+   async putRenderedThumbnail() {}, async thumbnail() { return { path: null, sourceVersion: 'a'.repeat(64), facts: { ...item.facts, metadata: { camera: 'old RAW', lensModel: '', focalLength: 0, fNumber: 0 } } }; },
  }) });
  await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
  await c.handleMain({ v: 1, rid: 1, kind: 'thumbnail', id: item.id });

@@ -121,6 +121,9 @@ it('bounds and validates state stamps, listing order and opaque source revisions
     expect(isListingFrame({ ...examples[18][1], photos: [{ ...p, sourceVersion }] })).toBe(expected);
     expect(isPortEvent({ ...examples[5][1], photos: [{ ...p, sourceVersion }] })).toBe(expected);
   }
+  for (const thumbnailStamp of ['0123456789abcdef', 'ABCDEF0123456789', '0123', 1, null]) {
+    expect(isListingFrame({ ...examples[18][1], photos: [{ ...p, thumbnailStamp }] })).toBe(thumbnailStamp === '0123456789abcdef');
+  }
 });
 
 describe('export protocol', () => {

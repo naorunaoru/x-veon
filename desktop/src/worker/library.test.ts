@@ -160,3 +160,19 @@ it('identifies the RAW and folder on a save failure while retaining the OS error
  expect(failure.cause).toBe(diagnostic);
  expect(await fs.readdir(folder)).toEqual(['a.RAF']);
 });
+
+it('lists the stamped URL and thumbnailStamp once a rendered thumbnail exists, and serves its path', async () => {
+ const stamp = '0123456789abcdef';
+ await lib.putRenderedThumbnail(id(), new Uint8Array([9, 9]), stamp);
+ const photo = (await collect())[0].photos[0];
+ expect(photo.thumbnailUrl).toBe(`xveon-photo://thumb/${id()}/${stamp}`); expect(photo.thumbnailStamp).toBe(stamp);
+ const result = await lib.thumbnail(id()); expect(path.basename(result.path!)).toMatch(/^[a-f0-9]{64}\.rendered\.jpg$/); expect(await fs.readFile(result.path!)).toEqual(Buffer.from([9, 9]));
+});
+it('lists no thumbnailStamp before a rendered thumbnail exists', async () => {
+ expect('thumbnailStamp' in (await collect())[0].photos[0]).toBe(false);
+});
+it('rejects a rendered thumbnail whose sourceVersion is stale', async () => {
+ const version = (await collect())[0].photos[0].sourceVersion;
+ await lib.putRenderedThumbnail(id(), new Uint8Array(1), '0123456789abcdef', version);
+ await expect(lib.putRenderedThumbnail(id(), new Uint8Array(1), '0123456789abcdef', 'f'.repeat(64))).rejects.toThrow('The RAW changed while its thumbnail was rendered');
+});

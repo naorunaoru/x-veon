@@ -49,3 +49,26 @@ it('coalesces eviction after writes and never schedules scans for cache hits', a
  await Promise.all(Array.from({ length: 150 }, () => cache.hasHead(key))); await vi.advanceTimersByTimeAsync(60_000); expect(evict).toHaveBeenCalledOnce(); }
  finally { vi.useRealTimers(); }
 });
+
+it('round trips a rendered thumbnail and touches nothing it cannot read', async () => {
+  const cache = createCache({ dir }); const key = 'f'.repeat(64);
+  expect(await cache.getRendered(key)).toBeNull();
+  await cache.putRendered(key, new Uint8Array([1, 2, 3]), '0123456789abcdef');
+  const rendered = await cache.getRendered(key);
+  expect(rendered).toEqual({ path: path.join(dir, `${key}.rendered.jpg`), stamp: '0123456789abcdef' });
+  expect(await fs.readFile(rendered!.path)).toEqual(Buffer.from([1, 2, 3]));
+});
+it('treats a missing or malformed rendered stamp as no rendered thumbnail', async () => {
+  const cache = createCache({ dir }); const key = 'f'.repeat(64);
+  await cache.putRendered(key, new Uint8Array(3), '0123456789abcdef');
+  await fs.rm(path.join(dir, `${key}.rendered.stamp`)); expect(await cache.getRendered(key)).toBeNull();
+  for (const bad of ['0123456789ABCDEF', '0123', '0123456789abcdef\n']) { await fs.writeFile(path.join(dir, `${key}.rendered.stamp`), bad); expect(await cache.getRendered(key)).toBeNull(); }
+  await fs.writeFile(path.join(dir, `${key}.rendered.stamp`), '0123456789abcdef'); await fs.rm(path.join(dir, `${key}.rendered.jpg`)); expect(await cache.getRendered(key)).toBeNull();
+});
+it('counts rendered files toward the limit and evicts them with their key', async () => {
+  const cache = createCache({ dir, limitBytes: 1024 }); const a = 'a'.repeat(64), b = 'b'.repeat(64);
+  await cache.putRendered(a, new Uint8Array(600), '0123456789abcdef'); await new Promise(r => setTimeout(r, 10));
+  await cache.putRendered(b, new Uint8Array(600), 'fedcba9876543210'); await cache.evict();
+  expect(await cache.getRendered(a)).toBeNull(); expect(await cache.getRendered(b)).not.toBeNull();
+  expect((await fs.readdir(dir)).filter(n => n.startsWith(a))).toEqual([]);
+});

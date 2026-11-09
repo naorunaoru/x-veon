@@ -122,6 +122,7 @@ function facts(x: unknown): x is PhotoFacts {
 function photo(x: unknown): x is LibraryPhoto {
   return record(x) && id(x.id) && string(x.name) && string(x.originalName) && number(x.fileSize) && x.fileSize >= 0
     && (x.sourceVersion === undefined || (typeof x.sourceVersion === 'string' && /^[a-f0-9]{64}$/.test(x.sourceVersion)))
+    && optional(x, 'thumbnailStamp', v => typeof v === 'string' && /^[0-9a-f]{16}$/.test(v))
     && nullableString(x.thumbnailUrl) && edit(x.edit) && facts(x.facts) && rating(x.rating)
     && oneOf(x.editing, ['saved', 'session', 'view-only']) && nullableString(x.editingNote);
 }
