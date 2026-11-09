@@ -2,6 +2,14 @@ import { expect, it } from 'vitest';
 import { useAppStore, type QueuedFile } from '@/app/store';
 import { fromLibraryPhoto } from './photo';
 import { fakePhoto } from '@/test/fake-host';
+it('setRenderedThumbnail sets the url and stamp on one photo only', () => {
+  useAppStore.setState({ files: [fromLibraryPhoto(fakePhoto('p1')), fromLibraryPhoto(fakePhoto('p2'))] });
+  useAppStore.getState().setRenderedThumbnail('p1', 'blob:x', 'bbbbbbbbbbbbbbbb');
+  const [p1, p2] = useAppStore.getState().files;
+  expect(p1).toMatchObject({ thumbnailUrl: 'blob:x', thumbnailStamp: 'bbbbbbbbbbbbbbbb' });
+  expect(p2.thumbnailStamp).toBeUndefined();
+  expect(p2.thumbnailUrl).not.toBe('blob:x');
+});
 it('advances through removal, falls back to the previous last photo, and handles an empty library', () => {
   useAppStore.setState({ files: ['a', 'b', 'c', 'd'].map(id => ({ id }) as QueuedFile), currentId: 'b' });
   useAppStore.getState().removeFile('b');

@@ -32,6 +32,8 @@ export interface LibraryPhoto {
   /** Opaque host revision of the RAW bytes; absent for immutable imported files. */
   sourceVersion?: string;
   thumbnailUrl: string | null;
+  /** The stamp of the app-rendered thumbnail `thumbnailUrl` shows; absent while it shows the camera's. */
+  thumbnailStamp?: string;
   edit: PhotoEdit;
   facts: PhotoFacts;
   rating: Rating;
@@ -71,6 +73,8 @@ export interface LibraryHost {
   recentFolders?(): Promise<FolderRef[]>;
   remove?(id: PhotoId): Promise<void>;
   clear?(): Promise<void>;
+  /** Stores an app-rendered thumbnail and resolves to the URL that now shows it. Rejects if the photo is gone or its raw changed. */
+  putThumbnail?(id: PhotoId, jpeg: Blob, stamp: string, sourceVersion?: string): Promise<string>;
   /** Release host-owned thumbnail URLs when a snapshot cannot be consumed. */
   release?(photos: { thumbnailUrl: string | null }[]): void;
 }

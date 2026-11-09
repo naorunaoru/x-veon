@@ -85,6 +85,7 @@ export function startLibraryWatching(): () => void {
             return {
               ...file,
               thumbnailUrl: photo.thumbnailUrl,
+              thumbnailStamp: photo.thumbnailStamp,
               metadata: photo.facts.metadata,
               ...(photo.editing === 'session'
                 ? { editing: photo.editing, editingNote: photo.editingNote }
