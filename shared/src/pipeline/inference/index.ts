@@ -45,10 +45,14 @@ const CHECKPOINTS_DIR = './checkpoints';
 
 const SIZE_TO_WIDTH: Record<ModelSize, number> = { S: 16, M: 32, L: 64 };
 
-async function download(url: string, what: string, init?: RequestInit): Promise<Response> {
+/**
+ * Always revalidated: a stale manifest has no wgsl field, and the program and weights files keep
+ * their names across exports, so a cached one could pair with the other's new version.
+ */
+async function download(url: string, what: string): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(url, init);
+    res = await fetch(url, { cache: 'no-cache' });
   } catch (e) {
     throw new Error(`Couldn't download ${what} (${(e as Error).message}).`);
   }
@@ -57,7 +61,7 @@ async function download(url: string, what: string, init?: RequestInit): Promise<
 }
 
 async function fetchManifest(manifestUrl: string): Promise<Manifest> {
-  const res = await download(manifestUrl, 'the model list', { cache: 'no-cache' });
+  const res = await download(manifestUrl, 'the model list');
   const manifest = await res.json() as Manifest;
   if (!manifest || Object.keys(manifest).length === 0) throw new Error('The model list is empty.');
   return manifest;

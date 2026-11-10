@@ -85,8 +85,9 @@ describe('model registry init', () => {
     await models.init('S', fakeDevice());
     const urls = fetch.mock.calls.map(([url]) => url);
     expect(urls[0]).toBe('./checkpoints/models.json');
-    // The manifest is revalidated (a stale one has no wgsl field); programs and weights are content-addressed.
-    expect(fetch.mock.calls[0][1]).toEqual({ cache: 'no-cache' });
+    // Everything is revalidated: a stale manifest has no wgsl field, and the program and weights
+    // files keep their names across exports, so a cached one could pair with the other's new version.
+    for (const [, init] of fetch.mock.calls) expect(init).toEqual({ cache: 'no-cache' });
     expect(urls.slice(1).sort()).toEqual([
       './checkpoints/bayer_w16_base.fp32.program.json',
       './checkpoints/bayer_w16_base.fp32.weights.bin',
