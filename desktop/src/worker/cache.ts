@@ -89,12 +89,13 @@ export function createCache(opts: { dir: string; limitBytes?: number }) {
       await put(file(key, 'rendered.stamp'), stamp);
     },
     // Optional, and read for every listed photo: anything unreadable is no rendered thumbnail.
+    // Not touched here: eviction ages a key by its newest file, and the facts and head reads that
+    // come with every listing and every served thumbnail already refresh theirs.
     async getRendered(key: string): Promise<{ path: string; stamp: string } | null> {
       const image = file(key, 'rendered.jpg'), stampFile = file(key, 'rendered.stamp');
       try {
         const stamp = await fs.readFile(stampFile, 'utf8');
         if (!/^[0-9a-f]{16}$/.test(stamp) || !(await fs.stat(image)).isFile()) return null;
-        await Promise.all([touch(image), touch(stampFile)]);
         return { path: image, stamp };
       } catch {
         return null;

@@ -58,6 +58,14 @@ it('round trips a rendered thumbnail and touches nothing it cannot read', async 
   expect(rendered).toEqual({ path: path.join(dir, `${key}.rendered.jpg`), stamp: '0123456789abcdef' });
   expect(await fs.readFile(rendered!.path)).toEqual(Buffer.from([1, 2, 3]));
 });
+it('reads a rendered thumbnail without rewriting its file times', async () => {
+  const cache = createCache({ dir }); const key = 'f'.repeat(64);
+  await cache.putRendered(key, new Uint8Array(3), '0123456789abcdef');
+  const files = ['rendered.jpg', 'rendered.stamp'].map(ext => path.join(dir, `${key}.${ext}`));
+  for (const file of files) await fs.utimes(file, new Date(1000), new Date(1000));
+  expect(await cache.getRendered(key)).not.toBeNull();
+  for (const file of files) expect((await fs.stat(file)).mtimeMs).toBe(1000);
+});
 it('treats a missing or malformed rendered stamp as no rendered thumbnail', async () => {
   const cache = createCache({ dir }); const key = 'f'.repeat(64);
   await cache.putRendered(key, new Uint8Array(3), '0123456789abcdef');
