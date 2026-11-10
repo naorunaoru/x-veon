@@ -30,8 +30,8 @@ interface Scheduler {
   /** When the open photo's editRevision last changed. */
   lastEdit: number;
   timer: ReturnType<typeof setTimeout> | undefined;
-  /** Photos whose render or store failed, by id, with the source version that failed. */
-  failed: Map<string, string | undefined>;
+  /** Photos whose render or store failed, by id, with the source version and stamp that failed. */
+  failed: Map<string, { sourceVersion: string | undefined; stamp: string }>;
 }
 
 let scheduler: Scheduler | null = null;
@@ -107,7 +107,9 @@ function nextCandidate(state: AppState, failed: Scheduler['failed']): { file: Qu
     if (!file || id === state.currentId || holds.has(id)) continue;
     const stamp = thumbnailStamp(file);
     if (stamp === null || stamp === file.thumbnailStamp) continue;
-    if (failed.has(id) && failed.get(id) === file.sourceVersion) continue;
+    // A failure is final for that source and edit; a changed raw or a new edit gets another try.
+    const failure = failed.get(id);
+    if (failure && failure.sourceVersion === file.sourceVersion && failure.stamp === stamp) continue;
     const { source } = effectiveLensEdit(file.edit);
     if (typeof source === 'object' && !(lensPickKey(source.lensfun.file, source.lensfun.model) in state.lensPicks)) {
       ensureLensPick(id, source.lensfun);
@@ -155,7 +157,7 @@ async function run(self: Scheduler, file: QueuedFile, stamp: string, picks: Reco
   } catch (error) {
     if (scheduler !== self) return;
     console.warn(`Thumbnail of ${file.name} failed:`, error);
-    self.failed.set(id, sourceVersion);
+    self.failed.set(id, { sourceVersion, stamp });
   } finally {
     self.running = null;
     pump();

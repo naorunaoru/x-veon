@@ -218,6 +218,19 @@ it('warns on a failed render or store, skips that photo while its source is unch
   expect(rendered()).toEqual(['b', 'c', 'd', 'b']);
 });
 
+it('tries a failed photo again once its edit changes', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  start();
+  setVisibleThumbnails(['b']);
+  renders[0].reject(new Error('read failed'));
+  await settle();
+  setVisibleThumbnails(['b']);
+  expect(rendered()).toEqual(['b']);
+  patchFile('b', (f) => ({ edit: { ...f.edit, lookPreset: 'colorful' } }));
+  expect(rendered()).toEqual(['b', 'b']);
+  expect(renders[1].file.edit.lookPreset).toBe('colorful');
+});
+
 it('does nothing without host thumbnail storage, or before the pipeline is ready', async () => {
   setHost(fakeHost());
   start();
