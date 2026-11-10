@@ -5,14 +5,31 @@ function oetf(v: number): number {
   return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
 }
 
-/** Display-linear HWC RGB to 8-bit sRGB RGBA: OETF, clamp, round. */
+/**
+ * The 8-bit sRGB level of each 16-bit linear level. A thumbnail's channels go through this table
+ * on the main thread in under 2 ms, at most one level off; Math.pow for each takes about 100 ms.
+ */
+let levels: Uint8Array | null = null;
+
+function srgbLevels(): Uint8Array {
+  if (!levels) {
+    levels = new Uint8Array(65536);
+    for (let i = 0; i < 65536; i++) levels[i] = Math.round(oetf(i / 65535) * 255);
+  }
+  return levels;
+}
+
+/** Display-linear HWC RGB to 8-bit sRGB RGBA: clamp, OETF, round (to within one level). */
 export function srgbBytes(hwc: Float32Array, width: number, height: number): Uint8ClampedArray<ArrayBuffer> {
   const out = new Uint8ClampedArray(new ArrayBuffer(width * height * 4));
-  for (let i = 0, n = width * height; i < n; i++) {
-    out[i * 4] = Math.round(oetf(hwc[i * 3]) * 255);
-    out[i * 4 + 1] = Math.round(oetf(hwc[i * 3 + 1]) * 255);
-    out[i * 4 + 2] = Math.round(oetf(hwc[i * 3 + 2]) * 255);
-    out[i * 4 + 3] = 255;
+  const table = srgbLevels();
+  // NaN compares false both ways, and `NaN | 0` is 0: black, as before.
+  const level = (v: number) => table[((v < 0 ? 0 : v > 1 ? 1 : v) * 65535 + 0.5) | 0];
+  for (let i = 0, j = 0, n = width * height * 3; i < n; i += 3, j += 4) {
+    out[j] = level(hwc[i]);
+    out[j + 1] = level(hwc[i + 1]);
+    out[j + 2] = level(hwc[i + 2]);
+    out[j + 3] = 255;
   }
   return out;
 }

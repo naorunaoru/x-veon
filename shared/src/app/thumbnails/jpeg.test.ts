@@ -6,6 +6,18 @@ describe('srgbBytes', () => {
     const px = srgbBytes(new Float32Array([0, 1, 0.0031308, 0.5, -1, 2]), 2, 1);
     expect(Array.from(px)).toEqual([0, 255, 10, 255, 188, 0, 255, 255]);
   });
+  it('stays within one level of the exact curve across the range', () => {
+    const n = 4001;
+    const values = Float32Array.from({ length: n * 3 }, (_, i) => Math.floor(i / 3) / (n - 1));
+    const px = srgbBytes(values, n, 1);
+    let worst = 0;
+    for (let i = 0; i < n; i++) {
+      const c = values[i * 3];
+      const exact = Math.round((c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255);
+      worst = Math.max(worst, Math.abs(px[i * 4] - exact), Math.abs(px[i * 4 + 2] - exact));
+    }
+    expect(worst).toBeLessThanOrEqual(1);
+  });
 });
 
 describe('orientedSize', () => {
