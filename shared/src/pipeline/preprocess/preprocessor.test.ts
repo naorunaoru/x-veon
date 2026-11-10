@@ -166,13 +166,29 @@ describe('prepareCfa', () => {
 });
 
 describe('generateTiles', () => {
-  it('covers a padded grid with overlapping tiles', () => {
-    // stride 24: wPad = ceil(92/24)·24 + 32 = 128, hPad = ceil(52/24)·24 + 32 = 104
+  it('covers the image with overlapping tiles, none of them wholly outside it', () => {
+    // stride 24. Across: tiles start at 0…96 (the one at 96 still holds columns 96–99).
+    // Down: tiles start at 0, 24, 48; one at 72 would lie below the 60 rows.
     const grid = generateTiles(100, 60, 32, 8);
-    expect([grid.wPad, grid.hPad]).toEqual([128, 104]);
-    expect(grid.tiles.length).toBe(5 * 4);
+    expect([grid.wPad, grid.hPad]).toEqual([128, 80]);
+    expect(grid.tiles.length).toBe(5 * 3);
     expect(grid.tiles[0]).toEqual({ x: 0, y: 0 });
-    expect(grid.tiles.at(-1)).toEqual({ x: 96, y: 72 });
+    expect(grid.tiles.at(-1)).toEqual({ x: 96, y: 48 });
+  });
+  it('gives an X-T2 frame 23 × 16 tiles', () => {
+    const grid = generateTiles(6032, 4028, 288, 24);
+    expect(grid.tiles.length).toBe(23 * 16);
+    expect(grid.tiles.every((t) => t.x < 6032 && t.y < 4028)).toBe(true);
+    expect([grid.wPad, grid.hPad]).toEqual([22 * 264 + 288, 15 * 264 + 288]);
+  });
+  it('keeps every pixel inside a tile, for sizes around a multiple of the stride', () => {
+    for (let size = 1; size <= 3 * 264 + 30; size++) {
+      const { tiles, wPad } = generateTiles(size, 1, 288, 24);
+      const last = tiles.at(-1)!.x;
+      expect(last).toBeLessThan(size);
+      expect(last + 288).toBeGreaterThanOrEqual(size);
+      expect(wPad).toBe(last + 288);
+    }
   });
 });
 
