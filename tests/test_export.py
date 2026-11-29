@@ -141,6 +141,43 @@ class VerifyTilesTest(unittest.TestCase):
         self.assertLess(float(x[names.index("tile")][0].max()), 0.5)     # an ordinary tile, clip channel empty
 
 
+class WgslFieldTest(unittest.TestCase):
+    """Each manifest entry carries the generated WGSL programs, built for the exported tile size."""
+
+    def _export(self, folder: Path) -> tuple[dict, Path]:
+        registry = _registry(folder)
+        out = folder / "out"
+        export_selected(registry, out, version="v7.0.0", cfa_type="bayer", patch_size=PATCH)
+        return registry, out
+
+    def test_export_adds_wgsl_field(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            _, out = self._export(Path(d))
+            manifest = json.loads((out / "models.json").read_text())
+            programs = manifest["bayer_w16_base"]["wgsl"]["programs"]
+            self.assertEqual(set(programs), {"fp32", "fp16"})
+            for precision, info in programs.items():
+                program = json.loads((out / info["file"]).read_text())
+                self.assertEqual(program["io"]["tile"], PATCH)
+                self.assertEqual(program["precision"], precision)
+                self.assertTrue((out / info["weights"]["file"]).exists())
+
+    def test_up_to_date_export_refreshes_wgsl_field(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            registry, out = self._export(Path(d))
+            manifest_path = out / "models.json"
+            manifest = json.loads(manifest_path.read_text())
+            expected = manifest["bayer_w16_base"]["wgsl"]
+            del manifest["bayer_w16_base"]["wgsl"]
+            manifest_path.write_text(json.dumps(manifest))
+            (out / "bayer_w16_base.fp16.program.json").unlink()
+            with mock.patch.object(export_onnx, "export", wraps=export_onnx.export) as export:
+                export_selected(registry, out, version="v7.0.0", cfa_type="bayer", patch_size=PATCH)
+            export.assert_not_called()
+            self.assertEqual(json.loads(manifest_path.read_text())["bayer_w16_base"]["wgsl"], expected)
+            self.assertTrue((out / "bayer_w16_base.fp16.program.json").exists())
+
+
 class SafeExportTest(unittest.TestCase):
     """A wrong export must not land, and must not hide behind an unchanged checkpoint."""
 

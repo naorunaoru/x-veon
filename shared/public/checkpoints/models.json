@@ -16,7 +16,46 @@
     "train_psnr": 33.1055,
     "val_psnr": 32.658,
     "train_loss": 0.014587,
-    "val_loss": 0.0155
+    "val_loss": 0.0155,
+    "wgsl": {
+      "generator_version": "1.0.0",
+      "programs": {
+        "fp32": {
+          "file": "bayer_w16_base.fp32.program.json",
+          "sha256": "bbaad9b32a6022aabd667a4e6468de0ebd9816452b63c718e90656d7d4060041",
+          "weights": {
+            "file": "bayer_w16_base.fp32.weights.bin",
+            "bytes": 808752,
+            "sha256": "c52d4e5f07a635b4c1541ee21b960d5508f415e41d19607b9fd542e29e53de75"
+          },
+          "verified": {
+            "sha256": "bbaad9b32a6022aabd667a4e6468de0ebd9816452b63c718e90656d7d4060041",
+            "weights_sha256": "c52d4e5f07a635b4c1541ee21b960d5508f415e41d19607b9fd542e29e53de75",
+            "max_abs": 1.7881393432617188e-06,
+            "tolerance": 0.00011725325117111206,
+            "tiles": 7,
+            "at": "2026-11-08T20:12:22+00:00"
+          }
+        },
+        "fp16": {
+          "file": "bayer_w16_base.fp16.program.json",
+          "sha256": "d95100c9a7ac4cc1ce60be6b148905ec083901be5fc28d1fcc667ea7f1d0d5be",
+          "weights": {
+            "file": "bayer_w16_base.fp16.weights.bin",
+            "bytes": 406832,
+            "sha256": "efff2b72ebe1fb97b828bb64912861adc52a3966cdfcebf5cfc6acb249f75c74"
+          },
+          "verified": {
+            "sha256": "d95100c9a7ac4cc1ce60be6b148905ec083901be5fc28d1fcc667ea7f1d0d5be",
+            "weights_sha256": "efff2b72ebe1fb97b828bb64912861adc52a3966cdfcebf5cfc6acb249f75c74",
+            "max_abs": 0.001905202865600586,
+            "tolerance": 0.023430750234222412,
+            "tiles": 7,
+            "at": "2026-11-08T20:12:22+00:00"
+          }
+        }
+      }
+    }
   },
   "xtrans_w16_base": {
     "epoch": 378,
@@ -35,6 +74,45 @@
     "train_psnr": 32.8246,
     "val_psnr": 32.3759,
     "train_loss": 0.015227,
-    "val_loss": 0.016091
+    "val_loss": 0.016091,
+    "wgsl": {
+      "generator_version": "1.0.0",
+      "programs": {
+        "fp32": {
+          "file": "xtrans_w16_base.fp32.program.json",
+          "sha256": "709061146cadc0a256ab42225184920009a4d86cab8e2338d8911e9d3c60aca3",
+          "weights": {
+            "file": "xtrans_w16_base.fp32.weights.bin",
+            "bytes": 2246528,
+            "sha256": "7cb338795d654e8c865f2db53adeed12c518f4aed3e23bbda393bc2df1eb60ba"
+          },
+          "verified": {
+            "sha256": "709061146cadc0a256ab42225184920009a4d86cab8e2338d8911e9d3c60aca3",
+            "weights_sha256": "7cb338795d654e8c865f2db53adeed12c518f4aed3e23bbda393bc2df1eb60ba",
+            "max_abs": 2.5033950805664062e-06,
+            "tolerance": 2.567055354118347e-05,
+            "tiles": 7,
+            "at": "2026-11-08T20:12:23+00:00"
+          }
+        },
+        "fp16": {
+          "file": "xtrans_w16_base.fp16.program.json",
+          "sha256": "b6a3666a60fb2a39b99cbffacf9c5dcae928fef24194b58fe2f9e733d7b05345",
+          "weights": {
+            "file": "xtrans_w16_base.fp16.weights.bin",
+            "bytes": 1126272,
+            "sha256": "6e74389cb705aa394199d4cc66b2741d55fcd12f252f5a87741c0fa36ce18c1e"
+          },
+          "verified": {
+            "sha256": "b6a3666a60fb2a39b99cbffacf9c5dcae928fef24194b58fe2f9e733d7b05345",
+            "weights_sha256": "6e74389cb705aa394199d4cc66b2741d55fcd12f252f5a87741c0fa36ce18c1e",
+            "max_abs": 0.002827361226081848,
+            "tolerance": 0.02587569223175049,
+            "tiles": 7,
+            "at": "2026-11-08T20:12:23+00:00"
+          }
+        }
+      }
+    }
   }
 }

@@ -52,7 +52,6 @@ function makeCtx(runBatchGpu: PipelineContext['models']['runBatchGpu']): Pipelin
       size: 'S',
       runBatchGpu,
       backend: null,
-      device: null,
     },
   };
 }

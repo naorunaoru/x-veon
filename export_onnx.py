@@ -29,6 +29,7 @@ import torch
 from cfa import CFA_REGISTRY, cfa_period, make_channel_masks, make_model_input
 from checkpoint_registry import REGISTRY_FILENAME
 from model import ARCHITECTURE_TAG, XTransUNet
+from nn_wgsl.cli import generate
 
 DEFAULT_OUTPUT_DIR = "shared/public/checkpoints"
 MANIFEST = "models.json"
@@ -220,6 +221,10 @@ def export_entries(entries: list[tuple[str, str, dict[str, Any]]], out_dir: Path
                 raise SystemExit(f"{onnx_path} was exported at a different patch size ({dims[0][2]}x{dims[0][3]}, "
                                  f"this run uses {patch_size}); re-run with --force to replace it")
             verify(ckpt_path, str(onnx_path), patch_size)
+            wgsl = generate(onnx_path, out_dir, key, manifest[key].get("wgsl"))
+            if manifest[key].get("wgsl") != wgsl:
+                manifest[key]["wgsl"] = wgsl
+                _write_manifest(manifest_path, manifest)
             print(f"--- {key}: up to date (skipped)")
             continue
         print(f"--- {key} from {ckpt_path}")
@@ -241,6 +246,7 @@ def export_entries(entries: list[tuple[str, str, dict[str, Any]]], out_dir: Path
             "val_psnr": entry.get("val_psnr"),
             "train_loss": entry.get("train_loss"),
             "val_loss": entry.get("val_loss"),
+            "wgsl": generate(onnx_path, out_dir, key, manifest.get(key, {}).get("wgsl")),
         }
         _write_manifest(manifest_path, manifest)
 

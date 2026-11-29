@@ -1,13 +1,20 @@
 /**
- * Shared WebGPU device provider. ONNX Runtime creates the device during model init and
- * registers it here; everyone else takes it from getDevice(). If nothing registered a
- * device, one is created on first use.
+ * Shared WebGPU device provider: the models, GPU demosaic, post-process and renderer all take
+ * the one device from getDevice(), so their buffers and textures pass between them directly.
  */
 let devicePromise: Promise<GPUDevice> | null = null;
 
-export function setSharedDevice(device: GPUDevice): void {
-  devicePromise = Promise.resolve(device);
-}
+/** Raised to the adapter's maxima: the neural demosaic's programs bind large buffers and may need more. */
+const RAISED_LIMITS = [
+  'maxBufferSize',
+  'maxStorageBufferBindingSize',
+  'maxStorageBuffersPerShaderStage',
+  'maxComputeWorkgroupStorageSize',
+  'maxComputeInvocationsPerWorkgroup',
+  'maxComputeWorkgroupSizeX',
+  'maxComputeWorkgroupSizeY',
+  'maxComputeWorkgroupSizeZ',
+] as const;
 
 export function getDevice(): Promise<GPUDevice> {
   if (!devicePromise) {
@@ -19,13 +26,12 @@ export function getDevice(): Promise<GPUDevice> {
 
       const features: GPUFeatureName[] = [];
       if (adapter.features.has('float32-blendable')) features.push('float32-blendable');
+      // The fp16 neural demosaic programs need it.
+      if (adapter.features.has('shader-f16')) features.push('shader-f16');
 
       const device = await adapter.requestDevice({
         requiredFeatures: features.length > 0 ? features : undefined,
-        requiredLimits: {
-          maxBufferSize: adapter.limits.maxBufferSize,
-          maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-        },
+        requiredLimits: Object.fromEntries(RAISED_LIMITS.map((name) => [name, adapter.limits[name]])),
       });
 
       device.lost.then((info) => {

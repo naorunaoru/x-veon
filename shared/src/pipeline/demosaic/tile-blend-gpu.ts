@@ -29,7 +29,6 @@ function roundUp(x: number, a: number): number {
  * Extract tiles from a CFA image into 5-channel NCHW batch format.
  * Dispatched as (ceil(ps/WG), ceil(ps/WG), count) — one z-slice per tile.
  * Channels: [CFA value, R mask, G mask, B mask, clip ratio].
- * ORT requires the output buffer to have STORAGE | COPY_SRC usage.
  */
 const SHADER_EXTRACT = /* wgsl */ `
 struct ExtractParams {
@@ -221,15 +220,14 @@ export interface BlendResult {
 export interface GpuNNPipeline {
   /**
    * Extract a batch of tiles from the CFA image on the GPU.
-   * Returns a GPUBuffer in [count, 5, ps, ps] NCHW layout ready for ORT.
-   * The buffer has STORAGE | COPY_SRC usage as required by ort.Tensor.fromGpuBuffer. It stays
+   * Returns a STORAGE GPUBuffer in [count, 5, ps, ps] NCHW layout, the model's input. It stays
    * the pipeline's and is reused by later batches of the same size: queue order puts the next
    * extract after the inference that read this one.
    */
   extractBatch(startIdx: number, count: number): GPUBuffer;
   /**
    * Accumulate inference output (CHW, 3×ps² per tile) into the blend buffer.
-   * @param inferOut  GPUBuffer from ORT inference output (count × 3 × ps²)
+   * @param inferOut  GPUBuffer of the model's output (count × 3 × ps²)
    * @param startIdx  Index of first tile in this batch
    * @param count     Number of tiles in this batch
    */
@@ -291,7 +289,7 @@ export function createGpuNNPipeline(
   }
 
   // --- Buffer strides (aligned for WebGPU offset requirements) ---
-  // ORT output: 3 channels per tile (CHW)
+  // Model output: 3 channels per tile (CHW)
   const outTileBytes = pp * 3 * 4;
   const outTileStride = roundUp(outTileBytes, BUF_ALIGN);
   // Extract output: 5 channels per tile (NCHW) — tile_stride in floats
@@ -376,7 +374,6 @@ export function createGpuNNPipeline(
 
   return {
     extractBatch(startIdx: number, count: number): GPUBuffer {
-      // Output buffer with STORAGE | COPY_SRC (ORT requirement)
       let extractOut = extractOuts.get(count);
       if (!extractOut) {
         extractOut = alloc(count * extractTileStride, S | C);
@@ -419,7 +416,7 @@ export function createGpuNNPipeline(
       }
       device.queue.writeBuffer(batchParamBuf, 0, paramData, 0, count * paramStride);
 
-      // ORT output is [count, 3, ps, ps] — contiguous CHW, outTileBytes per tile.
+      // The model output is [count, 3, ps, ps] — contiguous CHW, outTileBytes per tile.
       // Bind each tile's slice via offset into inferOut.
       const enc = device.createCommandEncoder();
       for (let i = 0; i < count; i++) {

@@ -9,11 +9,9 @@ const m = vi.hoisted(() => ({
   destroyDemosaicPool: vi.fn(),
   initWasm: vi.fn(),
   getDevice: vi.fn(),
-  setSharedDevice: vi.fn(),
   models: {
     activate: vi.fn(),
     init: vi.fn(),
-    device: null as GPUDevice | null,
     backend: 'webgpu',
     size: 'S',
   },
@@ -27,7 +25,7 @@ vi.mock('./inference', () => ({ models: m.models }));
 vi.mock('./postprocess/postprocess-gpu', () => ({ gpuPostprocess: m.gpuPostprocess }));
 vi.mock('./postprocess/postprocessor', () => ({ buildColorMatrix: m.buildColorMatrix }));
 vi.mock('./color-temperature', () => ({ estimateColorTemperature: m.estimateColorTemperature }));
-vi.mock('@/gpu/device', () => ({ getDevice: m.getDevice, setSharedDevice: m.setSharedDevice }));
+vi.mock('@/gpu/device', () => ({ getDevice: m.getDevice }));
 import { initPipeline, processRaw, type PipelineContext } from './index';
 import { prepareCfa } from './preprocess/preprocessor';
 import type { RawImage } from './types';
@@ -176,14 +174,20 @@ describe('processRaw camera lens tables', () => {
     image.dispose();
   });
 });
-it('initializes the engines and shares their device', async () => {
-  m.models.device = {} as GPUDevice;
-  m.getDevice.mockResolvedValue(m.models.device);
+it('initializes the engines on the shared device', async () => {
+  const device = {} as GPUDevice;
+  m.getDevice.mockResolvedValue(device);
   const result = await initPipeline({ modelSize: 'S' });
   expect(m.initWasm).toHaveBeenCalledTimes(1);
-  expect(m.models.init).toHaveBeenCalledWith('S');
-  expect(m.setSharedDevice).toHaveBeenCalledWith(m.models.device);
-  expect(result).toEqual({ device: m.models.device, models: m.models });
+  expect(m.models.init).toHaveBeenCalledWith('S', device, { precision: undefined });
+  expect(result).toEqual({ device, models: m.models });
+});
+
+it('passes the requested precision to the models', async () => {
+  const device = {} as GPUDevice;
+  m.getDevice.mockResolvedValue(device);
+  await initPipeline({ modelSize: 'S', precision: 'fp16' });
+  expect(m.models.init).toHaveBeenCalledWith('S', device, { precision: 'fp16' });
 });
 
 it('records demosaic time after GPU completion and before postprocessing', async () => {

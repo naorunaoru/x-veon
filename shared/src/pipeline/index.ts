@@ -1,12 +1,12 @@
 import { decodeRaw, initWasm } from './decode/raf-decoder';
 import type { PreparedCfa, RawMeta } from './types';
 import { channelClips, makeChannelMasks } from './preprocess/preprocessor';
-import { models } from './inference';
+import { models, type Precision } from './inference';
 import { strategyFor, destroyDemosaicPool, type DemosaicInput } from './demosaic';
 import { gpuPostprocess } from './postprocess/postprocess-gpu';
 import { buildResultMeta, postprocessInputs } from './result-meta';
 import { PATCH_SIZE } from './constants';
-import { getDevice, setSharedDevice } from '@/gpu/device';
+import { getDevice } from '@/gpu/device';
 import type { DemosaicMethod, GpuImage, ModelSize, ProcessingResultMeta } from '@/lib/types';
 import { isMethodValidForCfa } from '@/lib/catalog';
 import type { PipelineContext, ProcessOptions } from './context';
@@ -22,14 +22,13 @@ export interface ProcessedImage {
 }
 
 /**
- * Initialise the wasm decoder and the models in parallel, then share ONNX Runtime's WebGPU
- * device with everything else (post-process, GPU demosaic, renderer) through gpu/device.ts.
+ * Take the shared WebGPU device (gpu/device.ts), then initialise the wasm decoder and the models
+ * on it in parallel. The models, post-process, GPU demosaic and renderer all use that device.
  */
-export async function initPipeline(opts: { modelSize: ModelSize }): Promise<PipelineContext> {
-  await Promise.all([initWasm(), models.init(opts.modelSize)]);
-  // Share ORT's WebGPU device with the renderer and post-processing for zero-copy buffer interop
-  if (models.device) setSharedDevice(models.device);
-  return { device: await getDevice(), models };
+export async function initPipeline(opts: { modelSize: ModelSize; precision?: Precision }): Promise<PipelineContext> {
+  const device = await getDevice();
+  await Promise.all([initWasm(), models.init(opts.modelSize, device, { precision: opts.precision })]);
+  return { device, models };
 }
 
 /** Flatten a 2D pattern array into a Uint32Array for GPU/demosaic use */

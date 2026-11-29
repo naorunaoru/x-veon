@@ -188,21 +188,27 @@ export function prepareCfa(raw: RawImage): PreparedCfa {
   };
 }
 
+/**
+ * Tiles of `patchSize` every `patchSize - overlap` pixels from 0: every tile that starts inside
+ * the image. The last one of a row or column reaches at least `overlap` past the edge, so the
+ * tiles cover the image; one further out would hold no image pixel. hPad and wPad are the extent
+ * the tiles cover.
+ */
 export function generateTiles(
   width: number, height: number, patchSize: number, overlap: number,
 ): TileGrid {
   const stride = patchSize - overlap;
-  const hPad = Math.ceil((height - overlap) / stride) * stride + patchSize;
-  const wPad = Math.ceil((width - overlap) / stride) * stride + patchSize;
+  const rows = Math.max(1, Math.ceil(height / stride));
+  const cols = Math.max(1, Math.ceil(width / stride));
 
   const tiles: Array<{ x: number; y: number }> = [];
-  for (let y = 0; y <= hPad - patchSize; y += stride) {
-    for (let x = 0; x <= wPad - patchSize; x += stride) {
-      tiles.push({ x, y });
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      tiles.push({ x: col * stride, y: row * stride });
     }
   }
 
-  return { tiles, hPad, wPad };
+  return { tiles, hPad: (rows - 1) * stride + patchSize, wPad: (cols - 1) * stride + patchSize };
 }
 
 export function makeChannelMasks(

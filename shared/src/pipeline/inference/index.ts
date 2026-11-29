@@ -1,6 +1,16 @@
-import * as ort from 'onnxruntime-web';
 import { resolveModel } from './model-selection';
+import { parseProgram, type Precision } from './program';
+import { ProgramRunner } from './program-runner';
 import type { CfaType, ModelSize, ModelIdentity } from '@/lib/types';
+
+export type { Precision } from './program';
+
+/** A generated WGSL program and its weights, as models.json names them (nn_wgsl). */
+interface ProgramRef {
+  file: string;
+  sha256: string;
+  weights: { file: string; bytes: number; sha256: string };
+}
 
 export interface ModelMeta {
   source_sha256?: string;
@@ -14,17 +24,13 @@ export interface ModelMeta {
   val_psnr?: number;
   train_loss?: number;
   val_loss?: number;
+  wgsl?: { generator_version: string; programs: Partial<Record<Precision, ProgramRef>> };
 }
 
 type Manifest = Record<string, ModelMeta>;
 
-interface ModelEntry {
-  session: ort.InferenceSession;
-  meta: ModelMeta;
-}
-
-// Sessions keyed by manifest key (e.g. "xtrans_w16_base")
-const sessions = new Map<string, ModelEntry>();
+// Runners keyed by manifest key (e.g. "xtrans_w16_base"), at the precision given to init
+const runners = new Map<string, Promise<ProgramRunner>>();
 // Currently active model per CFA type
 const active = new Map<CfaType, string>();
 
@@ -32,68 +38,33 @@ let manifest: Manifest = {};
 let backend: string | null = null;
 let initPromise: Promise<void> | null = null;
 let currentSize: ModelSize = 'S';
-let gpuDevice: GPUDevice | null = null;
+let device: GPUDevice | null = null;
+let precision: Precision = 'fp32';
 
 const CHECKPOINTS_DIR = './checkpoints';
 
 const SIZE_TO_WIDTH: Record<ModelSize, number> = { S: 16, M: 32, L: 64 };
 
-async function fetchManifest(manifestUrl: string): Promise<Manifest> {
+/**
+ * Always revalidated: a stale manifest has no wgsl field, and the program and weights files keep
+ * their names across exports, so a cached one could pair with the other's new version.
+ */
+async function download(url: string, what: string): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(manifestUrl);
+    res = await fetch(url, { cache: 'no-cache' });
   } catch (e) {
-    throw new Error(`Couldn't download the model list (${(e as Error).message}).`);
+    throw new Error(`Couldn't download ${what} (${(e as Error).message}).`);
   }
-  if (!res.ok) throw new Error(`Couldn't download the model list (HTTP ${res.status}).`);
+  if (!res.ok) throw new Error(`Couldn't download ${what} (HTTP ${res.status}).`);
+  return res;
+}
+
+async function fetchManifest(manifestUrl: string): Promise<Manifest> {
+  const res = await download(manifestUrl, 'the model list');
   const manifest = await res.json() as Manifest;
   if (!manifest || Object.keys(manifest).length === 0) throw new Error('The model list is empty.');
   return manifest;
-}
-
-async function createSession(modelUrl: string): Promise<ort.InferenceSession> {
-  // Try WebGPU first
-  try {
-    const session = await ort.InferenceSession.create(modelUrl, {
-      executionProviders: ['webgpu'],
-      preferredOutputLocation: 'gpu-buffer',
-    });
-    if (!backend) {
-      backend = 'webgpu';
-      console.log('ONNX Runtime: using WebGPU backend');
-    }
-    // Capture ORT's GPU device so our compute shaders can share buffers with it
-    if (!gpuDevice) {
-      gpuDevice = await ort.env.webgpu.device as GPUDevice;
-      console.log('ORT WebGPU device captured for buffer interop');
-    }
-    return session;
-  } catch (e) {
-    console.warn('WebGPU not available:', (e as Error).message);
-  }
-
-  // Fall back to WASM
-  try {
-    const session = await ort.InferenceSession.create(modelUrl, {
-      executionProviders: ['wasm'],
-    });
-    if (!backend) {
-      backend = 'wasm';
-      console.log('ONNX Runtime: using WASM backend (fallback)');
-    }
-    return session;
-  } catch (e2) {
-    console.warn('Multi-threaded WASM failed, trying single-threaded:', (e2 as Error).message);
-    ort.env.wasm.numThreads = 1;
-    const session = await ort.InferenceSession.create(modelUrl, {
-      executionProviders: ['wasm'],
-    });
-    if (!backend) {
-      backend = 'wasm (single-threaded)';
-      console.log('ONNX Runtime: using WASM backend (single-threaded fallback)');
-    }
-    return session;
-  }
 }
 
 /** The manifest key for a given CFA type and base width, if that model exists. */
@@ -102,18 +73,29 @@ function resolveModelKey(cfaType: CfaType, width: number): string | null {
   return manifest[key] ? key : null;
 }
 
-/** Get or load a session for a manifest key. */
-async function getOrLoadSession(key: string): Promise<ModelEntry> {
-  const existing = sessions.get(key);
-  if (existing) return existing;
-
+async function loadRunner(key: string): Promise<ProgramRunner> {
+  if (!device) throw new Error('The models are not initialised.');
   const meta = manifest[key] ?? {};
-  const modelUrl = `${CHECKPOINTS_DIR}/${meta.file ?? `${key}.onnx`}`;
-  const session = await createSession(modelUrl);
-  const entry = { session, meta };
-  sessions.set(key, entry);
-  console.log(`Loaded model ${key}: epoch ${meta.epoch ?? '?'}, PSNR ${meta.val_psnr ?? '?'} dB`);
-  return entry;
+  const ref = meta.wgsl?.programs?.[precision];
+  if (!ref) throw new Error(`Model ${key} has no ${precision} program.`);
+  const [json, weights] = await Promise.all([
+    download(`${CHECKPOINTS_DIR}/${ref.file}`, `the model ${key}`).then((res) => res.json()),
+    download(`${CHECKPOINTS_DIR}/${ref.weights.file}`, `the weights of ${key}`).then((res) => res.arrayBuffer()),
+  ]);
+  const runner = await ProgramRunner.create(device, parseProgram(json), weights);
+  console.log(`Loaded model ${key} (${precision}): epoch ${meta.epoch ?? '?'}, PSNR ${meta.val_psnr ?? '?'} dB`);
+  return runner;
+}
+
+/** Get or load the runner for a manifest key; a failed load is retried on the next call. */
+function getOrLoadRunner(key: string): Promise<ProgramRunner> {
+  let runner = runners.get(key);
+  if (!runner) {
+    runner = loadRunner(key);
+    runners.set(key, runner);
+    runner.catch(() => runners.delete(key));
+  }
+  return runner;
 }
 
 /** Check which model sizes are available in the manifest for a CFA type. */
@@ -125,15 +107,20 @@ function getAvailableSizes(cfaType: CfaType): Set<ModelSize> {
   return sizes;
 }
 
-async function initModels(size: ModelSize = 'S'): Promise<void> {
+async function initModels(
+  size: ModelSize, gpu: GPUDevice, opts: { precision?: Precision } = {},
+): Promise<void> {
   if (initPromise) return initPromise;
 
+  // Chosen before any download, so a device without shader-f16 never fetches fp16 programs.
+  const f16 = gpu.features.has('shader-f16');
+  const chosen = opts.precision ?? (f16 ? 'fp16' : 'fp32');
+  if (chosen === 'fp16' && !f16) throw new Error('fp16 program needs the shader-f16 feature');
+
   currentSize = size;
+  device = gpu;
+  precision = chosen;
   initPromise = (async () => {
-    // One WASM thread. Multithreading needs cross-origin isolation, which GitHub Pages does not
-    // provide, and under isolation ORT's pthread workers try to load the app bundle and hang
-    // (observed 2026-09-04). Revisit only with a verified isolated setup.
-    ort.env.wasm.numThreads = 1;
     manifest = await fetchManifest(`${CHECKPOINTS_DIR}/models.json`);
 
     const width = SIZE_TO_WIDTH[size];
@@ -143,9 +130,10 @@ async function initModels(size: ModelSize = 'S'): Promise<void> {
         console.warn(`No ${size} model for ${cfaType}`);
         continue;
       }
-      await getOrLoadSession(key);
+      await getOrLoadRunner(key);
       active.set(cfaType, key);
     }
+    backend = `wgsl-${precision}`;
   })();
 
   return initPromise;
@@ -162,41 +150,35 @@ async function switchModelSize(size: ModelSize): Promise<void> {
     .map((cfaType) => [cfaType, resolveModelKey(cfaType, width)] as const)
     .filter((entry): entry is readonly [CfaType, string] => entry[1] !== null);
   if (keys.length === 0) throw new Error(`No ${size} model is available`);
-  for (const [, key] of keys) await getOrLoadSession(key);
+  for (const [, key] of keys) await getOrLoadRunner(key);
   for (const [cfaType, key] of keys) active.set(cfaType, key);
   currentSize = size;
 }
 
 /**
- * GPU-resident batch inference: GPUBuffer in → GPUBuffer out.
- * The input buffer must be created on the same device shared via ort.env.webgpu.device
- * with usage STORAGE | COPY_SRC. The returned GPUBuffer is owned by the caller
- * (dispose the tensor to release it when done with accumulation).
+ * GPU-resident batch inference: f32 [batchSize, 5, ps, ps] in, f32 [batchSize, 3, ps, ps] out.
+ * The input buffer must be on the device given to init, with STORAGE usage. The output buffer
+ * stays the runner's: it is valid until the next batch, and dispose does nothing.
  */
 async function runBatchGpu(
   cfaType: CfaType, inputBuffer: GPUBuffer, batchSize: number, patchSize: number,
 ): Promise<{ buffer: GPUBuffer; dispose: () => void }> {
   const key = active.get(cfaType);
   if (!key) throw new Error(`No active model for ${cfaType}`);
-  const entry = sessions.get(key);
-  if (!entry) throw new Error(`ONNX session not loaded for ${key}`);
-
-  const inputTensor = ort.Tensor.fromGpuBuffer(inputBuffer, {
-    dataType: 'float32' as const,
-    dims: [batchSize, 5, patchSize, patchSize],
-  });
-  const results = await entry.session.run({ input: inputTensor });
-  const outTensor = results.output;
-  return {
-    buffer: outTensor.gpuBuffer as GPUBuffer,
-    dispose: () => outTensor.dispose(),
-  };
+  const runner = await getOrLoadRunner(key);
+  if (patchSize !== runner.tile) throw new Error(`Model ${key} runs ${runner.tile}-pixel tiles, not ${patchSize}`);
+  return { buffer: runner.run(inputBuffer, batchSize), dispose: () => {} };
 }
 
 export interface ModelRegistry {
   resolve(cfa: CfaType, model: ModelIdentity | null, defaultSize: ModelSize): ReturnType<typeof resolveModel>;
   activate(cfa: CfaType, model: ModelIdentity | null, defaultSize: ModelSize): Promise<ReturnType<typeof resolveModel>>;
-  init(size: ModelSize): Promise<void>;
+  /**
+   * Loads the models on `device`; switchSize and activate load later ones on it, at the same
+   * precision. The precision defaults to fp16 on a device with shader-f16 and fp32 otherwise;
+   * an explicit fp16 on a device without it is refused.
+   */
+  init(size: ModelSize, device: GPUDevice, opts?: { precision?: Precision }): Promise<void>;
   switchSize(size: ModelSize): Promise<void>;
   availableSizes(cfaType: CfaType): Set<ModelSize>;
   /** The size of the models that are loaded and active. */
@@ -204,18 +186,16 @@ export interface ModelRegistry {
   runBatchGpu(
     cfaType: CfaType, inputBuffer: GPUBuffer, batchSize: number, patchSize: number,
   ): Promise<{ buffer: GPUBuffer; dispose: () => void }>;
-  /** 'webgpu', 'wasm', 'wasm (single-threaded)' or null before init. */
+  /** 'wgsl-fp32' or 'wgsl-fp16'; null before init. */
   readonly backend: string | null;
-  /** ORT's WebGPU device for buffer interop; null on the WASM backend. */
-  readonly device: GPUDevice | null;
 }
 
-/** The loaded ONNX models. One registry per page: ONNX Runtime is a singleton. */
+/** The loaded models. One registry per page. */
 export const models: ModelRegistry = {
   resolve: (cfa, model, defaultSize) => resolveModel(manifest, cfa, model, defaultSize),
   activate: async (cfa, model, defaultSize) => {
     const resolved = resolveModel(manifest, cfa, model, defaultSize);
-    await getOrLoadSession(resolved.key);
+    await getOrLoadRunner(resolved.key);
     active.set(cfa, resolved.key); currentSize = resolved.model.size;
     return resolved;
   },
@@ -225,5 +205,4 @@ export const models: ModelRegistry = {
   runBatchGpu,
   get size() { return currentSize; },
   get backend() { return backend; },
-  get device() { return gpuDevice; },
 };

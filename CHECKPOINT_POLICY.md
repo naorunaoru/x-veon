@@ -227,6 +227,8 @@ The web manifest must not silently mix families from incompatible majors.
 
 `export_onnx.py` exports one version per run (`--version` is required), refuses a checkpoint whose `architecture_tag` is not the one `model.py` declares, and writes the app's keys `{cfa}_w{base_width}_base`. It replaces only the manifest entries it exports.
 
+The export also generates the WGSL programs and weights the app runs. They are committed only after `python -m nn_wgsl verify --raw <an X-Trans raw> <a Bayer raw>` has passed on the Mac and recorded their `verified` blocks in the manifest.
+
 ## ONNX export policy
 
 ONNX exports inherit the checkpoint family version.
