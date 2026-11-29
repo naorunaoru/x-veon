@@ -9,7 +9,7 @@
 
 // ── RAF extraction ──────────────────────────────────────────────────
 
-function extractRafJpeg(buffer: ArrayBuffer): Blob | null {
+function rafJpegRange(buffer: ArrayBuffer): { offset: number; length: number } | null {
   if (buffer.byteLength < 0x5C) return null;
   const view = new DataView(buffer);
 
@@ -25,7 +25,36 @@ function extractRafJpeg(buffer: ArrayBuffer): Blob | null {
   const soi = view.getUint16(jpegOffset, false);
   if (soi !== 0xFFD8) return null;
 
-  return new Blob([new Uint8Array(buffer, jpegOffset, jpegLength)], { type: 'image/jpeg' });
+  return { offset: jpegOffset, length: jpegLength };
+}
+
+function extractRafJpeg(buffer: ArrayBuffer): Blob | null {
+  const range = rafJpegRange(buffer);
+  return range ? new Blob([new Uint8Array(buffer, range.offset, range.length)], { type: 'image/jpeg' }) : null;
+}
+
+/**
+ * The TIFF block of the embedded JPEG's Exif APP1 segment, or null when it has none. The full
+ * decode reads its lens EXIF from the same place, so both see the same lens model.
+ */
+function rafExifTiff(buffer: ArrayBuffer): ArrayBuffer | null {
+  const range = rafJpegRange(buffer);
+  if (!range) return null;
+  const view = new DataView(buffer, range.offset, range.length);
+  let pos = 2; // after SOI
+  while (pos + 4 <= range.length) {
+    if (view.getUint8(pos) !== 0xFF) return null;
+    const marker = view.getUint8(pos + 1);
+    if (marker === 0xDA || marker === 0xD9) return null; // image data or end: no Exif before it
+    const size = view.getUint16(pos + 2, false);
+    if (size < 2 || pos + 2 + size > range.length) return null;
+    const exifHeader = size >= 8 && view.getUint32(pos + 4, false) === 0x45786966 && view.getUint16(pos + 8, false) === 0;
+    if (marker === 0xE1 && exifHeader) {
+      return buffer.slice(range.offset + pos + 10, range.offset + pos + 2 + size);
+    }
+    pos += 2 + size;
+  }
+  return null;
 }
 
 function extractRafMeta(buffer: ArrayBuffer): { camera: string } | null {
@@ -291,20 +320,19 @@ export function extractRafQuickMetadata(buffer: ArrayBuffer): QuickMetadata | nu
   const rafMeta = extractRafMeta(buffer);
 
   if (rafMeta) {
-    // RAF: also parse the embedded JPEG for lens EXIF
-    const jpegBlob = extractRafJpeg(buffer);
-    if (jpegBlob) {
-      // The embedded JPEG is already in the buffer — find its EXIF directly
-      // Reuse parseTiff on the embedded JPEG (it starts with JPEG SOI, not TIFF,
-      // but we can parse the EXIF APP1 segment). Actually, the embedded JPEG
-      // is a regular JPEG — parseTiff only handles TIFF containers.
-      // For RAF, lens info will be filled by the full WASM decode later.
-    }
     // RAF is Fujifilm's format — prefix make since the header only has the model
     const camera = rafMeta.camera.toLowerCase().startsWith('fujifilm')
       ? rafMeta.camera
       : `Fujifilm ${rafMeta.camera}`;
-    return { camera, lensModel: '', focalLength: 0, fNumber: 0 };
+    // The lens EXIF lives in the embedded JPEG's Exif segment.
+    const exif = rafExifTiff(buffer);
+    const lens = exif ? parseTiff(exif) : null;
+    return {
+      camera,
+      lensModel: lens?.lensModel ?? '',
+      focalLength: lens?.focalLength ?? 0,
+      fNumber: lens?.fNumber ?? 0,
+    };
   }
 
   // TIFF-based RAW (ARW, CR2, NEF, DNG, etc.)

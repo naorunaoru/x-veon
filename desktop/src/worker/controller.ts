@@ -5,6 +5,7 @@ import type { FolderRef, LibraryPhoto } from '@/host';
 import type { WorkerLibrary } from './library';
 import { createWorkerLibrary } from './library';
 import { listingFrames } from '../protocol/listing';
+import { photoUrl } from '../protocol/photo-url';
 import { isMainToWorker, isPortRequest, isPortReply, isPortEvent, isWorkerToMain } from '../protocol/rpc';
 import type { MainToWorker, PortRequest, PortReply, PortEvent, WorkerToMain } from '../protocol/rpc';
 
@@ -33,6 +34,8 @@ export function createWorkerController(opts: {
   const folderRevisions = new Map<string, number>();
   const photoFolders = new Map<string, string>();
   const headMetadata = new Map<string, { sourceVersion?: string; metadata: NonNullable<LibraryPhoto['facts']['metadata']> }>();
+  // The last stored rendered thumbnail per photo; a listing may have read the photo before it landed.
+  const renderedThumbnails = new Map<string, { sourceVersion?: string; stamp: string }>();
   const writing = (folder: string) => [...writes].filter(([, target]) => target === folder).map(([promise]) => promise);
   let mutation = 0, scan = 0;
   let worker: string = randomUUID();
@@ -70,6 +73,11 @@ export function createWorkerController(opts: {
         for (const photo of photos) {
           const head = headMetadata.get(photo.id);
           if (head?.sourceVersion === photo.sourceVersion) photo.facts.metadata ??= head?.metadata ?? null;
+          const rendered = renderedThumbnails.get(photo.id);
+          if (rendered && rendered.sourceVersion === photo.sourceVersion) {
+            photo.thumbnailUrl = photoUrl('thumb', photo.id, rendered.stamp);
+            photo.thumbnailStamp = rendered.stamp;
+          }
         }
         const folder = { id: request.folderId, name: path.basename(request.path) || request.path };
         // Publish one complete snapshot without yielding to another scan or save.
@@ -104,6 +112,17 @@ export function createWorkerController(opts: {
         case 'rescan': await replace(); break;
         case 'saveEdit': await mutate(message.id, () => getLibrary().saveEdit(message.id, message.edit, message.rating)); break;
         case 'saveFacts': await mutate(message.id, () => getLibrary().saveFacts(message.id, message.facts)); break;
+        case 'putThumbnail': {
+          const { id, stamp } = message;
+          await getLibrary().putRenderedThumbnail(id, new Uint8Array(message.jpeg), stamp, message.sourceVersion);
+          renderedThumbnails.set(id, { sourceVersion: message.sourceVersion, stamp });
+          // A later facts event resends the snapshot's photo; the old URL would revert the tile.
+          for (const snapshot of snapshots.values()) {
+            const photo = snapshot.photos.get(id);
+            if (photo) snapshot.photos.set(id, { ...photo, thumbnailUrl: photoUrl('thumb', id, stamp), thumbnailStamp: stamp });
+          }
+          break;
+        }
       }
       const saved = message.op === 'saveEdit' || message.op === 'saveFacts';
       reply(target, { v: 1, rid, ok: true, ...(saved ? { stamp: { worker, revision: mutation } } : {}) });

@@ -141,6 +141,19 @@ it('applies thumbnail facts without replacing a local edit and releases its subs
   expect(stop).toHaveBeenCalledOnce();
 });
 
+it('a facts change carries the rendered thumbnail stamp with its url', () => {
+  let publish!: Parameters<NonNullable<typeof host.library.onChange>>[0];
+  host.library.onChange = (listener) => { publish = listener; return vi.fn(); };
+  useAppStore.setState({ files: [fromLibraryPhoto(fakePhoto())] });
+  const unsubscribe = startLibraryWatching();
+  publish({
+    kind: 'facts',
+    snapshot: { complete: true, photos: [{ ...fakePhoto(), thumbnailUrl: 'blob:r', thumbnailStamp: 'cccccccccccccccc' }] },
+  });
+  expect(useAppStore.getState().files[0]).toMatchObject({ thumbnailUrl: 'blob:r', thumbnailStamp: 'cccccccccccccccc' });
+  unsubscribe();
+});
+
 const snapshot = (id: string) => ({ photos: [fakePhoto(id)], folder: { id, name: id }, complete: true });
 it('flushes before opening, replaces photos and disposes old results; cancellation keeps state', async () => {
   // 'A' is in the new folder too: a switch clears the selection outright, it does not prune it.

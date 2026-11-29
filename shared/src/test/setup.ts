@@ -22,6 +22,19 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   };
 }
 
+// Likewise IntersectionObserver (the library column reports visible tiles with it).
+if (typeof globalThis.IntersectionObserver === 'undefined') {
+  globalThis.IntersectionObserver = class IntersectionObserver {
+    readonly root = null;
+    readonly rootMargin = '';
+    readonly thresholds = [];
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
+}
+
 import { setHost } from '@/app/services/host';
 import { fakeHost } from './fake-host';
 beforeEach(() => setHost(fakeHost()));

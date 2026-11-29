@@ -121,6 +121,21 @@ it('bounds and validates state stamps, listing order and opaque source revisions
     expect(isListingFrame({ ...examples[18][1], photos: [{ ...p, sourceVersion }] })).toBe(expected);
     expect(isPortEvent({ ...examples[5][1], photos: [{ ...p, sourceVersion }] })).toBe(expected);
   }
+  for (const thumbnailStamp of ['0123456789abcdef', 'ABCDEF0123456789', '0123', 1, null]) {
+    expect(isListingFrame({ ...examples[18][1], photos: [{ ...p, thumbnailStamp }] })).toBe(thumbnailStamp === '0123456789abcdef');
+  }
+});
+
+describe('rendered thumbnail protocol', () => {
+  const put = { v: 1, rid: 1, op: 'putThumbnail', id: p.id, jpeg: new ArrayBuffer(3), stamp: '0123456789abcdef', sourceVersion: 'a'.repeat(64) };
+  it('accepts a JPEG of 1 byte to 4 MB, with or without a source version', () => {
+    const { sourceVersion: _, ...unversioned } = put;
+    for (const message of [put, unversioned, { ...put, jpeg: new ArrayBuffer(1) }, { ...put, jpeg: new ArrayBuffer(4_000_000) }]) expect(isPortRequest(message)).toBe(true);
+  });
+  it('rejects an empty or oversized buffer, a bad stamp and a bad source version', () => {
+    for (const patch of [{ jpeg: new ArrayBuffer(0) }, { jpeg: new ArrayBuffer(4_000_001) }, { jpeg: new Uint8Array(3) }, { stamp: '0123' }, { stamp: 'ABCDEF0123456789' }, { stamp: undefined },
+      { sourceVersion: 'x'.repeat(64) }, { sourceVersion: 'a'.repeat(65) }, { sourceVersion: null }, { id: 'wrong' }]) expect(isPortRequest({ ...put, ...patch })).toBe(false);
+  });
 });
 
 describe('export protocol', () => {

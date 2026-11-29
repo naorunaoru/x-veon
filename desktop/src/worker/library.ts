@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { LibraryPhoto, PhotoEdit, PhotoFacts, PhotoId, Rating } from '@/host';
 import { defaultPhotoEdit } from '@/app/photo-edit';
 import { photoId } from './ids';
+import { photoUrl } from '../protocol/photo-url';
 import { listFolder } from './folder';
 import type { FolderEntry } from './folder';
 import { createRoots } from './roots';
@@ -19,6 +20,7 @@ export interface WorkerLibrary {
  saveEdit(id: PhotoId, edit: PhotoEdit, rating: Rating): Promise<void>;
  saveFacts(id: PhotoId, facts: PhotoFacts): Promise<void>;
  thumbnail(id: PhotoId): Promise<{ path: string | null; facts: PhotoFacts | null; sourceVersion?: string }>;
+ putRenderedThumbnail(id: PhotoId, jpeg: Uint8Array, stamp: string, sourceVersion?: string): Promise<void>;
 }
 
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
@@ -70,8 +72,10 @@ export function createWorkerLibrary(opts: { sessionKey: Buffer; cacheDir: string
               editingNote = state.kind === 'unreadable' ? `Sidecar is unreadable: ${state.reason}` : `Sidecar uses newer schema ${state.schemaVersion}`;
             }
           } catch (error) { editing = 'view-only'; editingNote = `Sidecar is unreadable: ${message(error)}`; }
-          const facts = await cache.getFacts(cache.key(entry)) ?? queuedFacts();
-          photos.push({ id, name: entry.name.replace(/\.[^.]+$/, ''), originalName: entry.name, fileSize: entry.size, sourceVersion: cache.key(entry), thumbnailUrl: `xveon-photo://thumb/${id}`, edit, facts, rating, editing, editingNote });
+          const key = cache.key(entry);
+          const facts = await cache.getFacts(key) ?? queuedFacts();
+          const rendered = await cache.getRendered(key);
+          photos.push({ id, name: entry.name.replace(/\.[^.]+$/, ''), originalName: entry.name, fileSize: entry.size, sourceVersion: key, thumbnailUrl: rendered ? photoUrl('thumb', id, rendered.stamp) : `xveon-photo://thumb/${id}`, ...(rendered ? { thumbnailStamp: rendered.stamp } : {}), edit, facts, rating, editing, editingNote });
           registry.set(id, entry.path);
           batchRegistry.push([id, entry.path]);
         }
@@ -110,8 +114,15 @@ export function createWorkerLibrary(opts: { sessionKey: Buffer; cacheDir: string
     async thumbnail(id) {
       const entry = await currentEntry(id);
       const head = await ensureHead(entry, cache);
-      const facts = await cache.getFacts(cache.key(entry));
-      return { path: head.thumbnail, facts, sourceVersion: cache.key(entry) };
+      const key = cache.key(entry);
+      const facts = await cache.getFacts(key);
+      const rendered = await cache.getRendered(key);
+      return { path: rendered?.path ?? head.thumbnail, facts, sourceVersion: key };
+    },
+    async putRenderedThumbnail(id, jpeg, stamp, sourceVersion) {
+      const key = cache.key(await currentEntry(id));
+      if (sourceVersion !== undefined && sourceVersion !== key) throw new Error('The RAW changed while its thumbnail was rendered');
+      await cache.putRendered(key, jpeg, stamp);
     },
   };
 }

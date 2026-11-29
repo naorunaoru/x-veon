@@ -11,6 +11,31 @@ const storage = vi.hoisted(() => ({
   clear: vi.fn(),
 }));
 vi.mock('./opfs-storage', () => ({ createOpfsStorage: () => storage }));
+/** Lets a test act between IndexedDB writes; the real storage does the work. */
+const idb = vi.hoisted(() => ({
+  onPutFile: undefined as (() => void) | undefined,
+  afterStamp: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock('./idb-storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./idb-storage')>();
+  return {
+    ...actual,
+    createFileStorage: (dbName: string) => {
+      const records = actual.createFileStorage(dbName);
+      return {
+        ...records,
+        putFile: (file: import('./idb-storage').PersistedFile) => {
+          idb.onPutFile?.();
+          return records.putFile(file);
+        },
+        setThumbnailStamp: async (id: string, stamp: string) => {
+          await records.setThumbnailStamp(id, stamp);
+          await idb.afterStamp?.();
+        },
+      };
+    },
+  };
+});
 vi.mock('@/pipeline', () => ({ processRaw }));
 vi.mock('@/app/services/library', () => ({ matchLensFor: vi.fn() }));
 vi.mock('@/pipeline/decode/raf-thumbnail', () => ({
@@ -71,6 +96,8 @@ function processedImage(method: DemosaicMethod) {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  idb.onPutFile = undefined;
+  idb.afterStamp = undefined;
   processRaw.mockReset();
   storage.listRawFileIds.mockResolvedValue(new Set());
   storage.readThumbnail.mockResolvedValue(null);
@@ -409,4 +436,74 @@ it.each(['ahd', 'ppg', 'mhc'] as const)('processes a Bayer RAF with default %s d
  processRaw.mockImplementationOnce(async (_bytes, options) => { expect(options).toMatchObject({ method, resolveDefault: true }); return processedImage(method); });
  try { await processFile(p.id); const file = useAppStore.getState().files[0]; expect(file).toMatchObject({ status: 'done', cfaType: 'bayer', resultMethod: method }); await host.saveFacts(p.id, factsOf(file)); expect((await host.load()).photos[0].edit.demosaicMethod).toBeNull(); }
  finally { discardResult(p.id); }
+});
+
+describe('rendered thumbnails', () => {
+  const STAMP = '0123456789abcdef';
+  function fakeOpfsThumbnails() {
+    const blobs = new Map<string, Blob>();
+    storage.writeThumbnail.mockImplementation(async (id: string, blob: Blob) => void blobs.set(id, blob));
+    storage.readThumbnail.mockImplementation(async (id: string) => blobs.get(id) ?? null);
+    storage.deleteAllForFile.mockImplementation(async (id: string) => void blobs.delete(id));
+    return blobs;
+  }
+  it('survives a reload, a save and a facts merge, and is gone after remove', async () => {
+    const blobs = fakeOpfsThumbnails();
+    const { host, dbName } = setup();
+    const { photos: [photo] } = await host.addFiles([raw()]);
+    await host.save(photo.id, photo.edit, 0, photo.facts);
+    const jpeg = new Blob(['rendered']);
+    let n = 0;
+    URL.createObjectURL = vi.fn(() => `blob:t${++n}`);
+    const url = await host.putThumbnail!(photo.id, jpeg, STAMP, 'v1');
+    expect(url).toBe('blob:t1');
+    expect(blobs.get(photo.id)).toBe(jpeg);
+    await host.save(photo.id, photo.edit, 3, photo.facts);
+    await host.saveFacts(photo.id, { ...photo.facts, resultMethod: 'ahd' });
+    const reloaded = createWebLibrary({ dbName, opfsRoot: 'dev' });
+    const [restored] = (await reloaded.load()).photos;
+    expect(restored).toMatchObject({ thumbnailStamp: STAMP, thumbnailUrl: 'blob:t2', rating: 3 });
+    expect(vi.mocked(URL.createObjectURL).mock.calls.at(-1)![0]).toBe(jpeg);
+    await host.remove!(photo.id);
+    expect(blobs.has(photo.id)).toBe(false);
+    expect(await createFileStorage(dbName).getAllFiles()).toEqual([]);
+  });
+  it('revokes the previous URL and rejects an unknown photo', async () => {
+    fakeOpfsThumbnails();
+    const { host } = setup();
+    const { photos: [photo] } = await host.addFiles([raw()]);
+    await host.save(photo.id, photo.edit, 0, photo.facts);
+    let n = 0;
+    URL.createObjectURL = vi.fn(() => `blob:r${++n}`);
+    await host.putThumbnail!(photo.id, new Blob(['a']), STAMP);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:r1');
+    await host.putThumbnail!(photo.id, new Blob(['b']), 'fedcba9876543210');
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:r1');
+    await expect(host.putThumbnail!('nope', new Blob(['c']), STAMP)).rejects.toThrow();
+  });
+  it('a save that read the photo before a put landed keeps the put\'s stamp and URL', async () => {
+    fakeOpfsThumbnails();
+    const { host, dbName } = setup();
+    const { photos: [photo] } = await host.addFiles([raw()]);
+    await host.save(photo.id, photo.edit, 0, photo.facts);
+    let n = 0;
+    URL.createObjectURL = vi.fn(() => `blob:t${++n}`);
+    // The put's stamp is in IndexedDB; a save reads the photo and starts its write before the put updates the library.
+    let saving!: Promise<void>;
+    idb.afterStamp = async () => {
+      idb.afterStamp = undefined;
+      const started = new Promise<void>((resolve) => { idb.onPutFile = resolve; });
+      saving = host.save(photo.id, photo.edit, 3, photo.facts);
+      await started;
+      idb.onPutFile = undefined;
+    };
+    const url = await host.putThumbnail!(photo.id, new Blob(['rendered']), STAMP);
+    await saving;
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb');
+    expect((await host.load()).photos[0]).toMatchObject({ thumbnailUrl: url, thumbnailStamp: STAMP, rating: 3 });
+    expect((await createFileStorage(dbName).getAllFiles())[0].thumbnailStamp).toBe(STAMP);
+    // A later save keeps it too.
+    await host.save(photo.id, photo.edit, 4, photo.facts);
+    expect((await createFileStorage(dbName).getAllFiles())[0]).toMatchObject({ thumbnailStamp: STAMP });
+  });
 });

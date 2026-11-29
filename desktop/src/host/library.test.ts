@@ -77,6 +77,17 @@ it('save sends the rating in saveEdit', async () => {
   await host.library.save(id, p.edit, 3, p.facts);
   expect(ports[0].sent[0]).toEqual({ v: 1, rid: expect.any(Number), op: 'saveEdit', id, edit: p.edit, rating: 3 });
 });
+it('sends a rendered thumbnail to the worker and resolves to its stamped URL', async () => {
+  const stamp = '0123456789abcdef', sourceVersion = 'b'.repeat(64);
+  expect(await host.library.putThumbnail!(id, new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' }), stamp, sourceVersion)).toBe(`xveon-photo://thumb/${id}/${stamp}`);
+  expect(ports[0].sent).toEqual([{ v: 1, rid: expect.any(Number), op: 'putThumbnail', id, jpeg: expect.any(ArrayBuffer), stamp, sourceVersion }]);
+  const sent = ports[0].sent[0];
+  expect(sent.op === 'putThumbnail' && [...new Uint8Array(sent.jpeg)]).toEqual([1, 2, 3]);
+});
+it('rejects a rendered thumbnail the worker refuses', async () => {
+  ports[0].error = 'The RAW changed while its thumbnail was rendered';
+  await expect(host.library.putThumbnail!(id, new Blob([new Uint8Array([1])]), '0123456789abcdef', 'b'.repeat(64))).rejects.toThrow('The RAW changed while its thumbnail was rendered');
+});
 it('cannot overwrite a held newer edit with concurrently saved facts', async () => {
   expect(host.library).toBeDefined(); await host.library.saveFacts(id, photo().facts); ports[0].sent = []; ports[0].hold = true;
   const edit = { ...photo().edit, preProcessOverrides: { exposure: 2 } };

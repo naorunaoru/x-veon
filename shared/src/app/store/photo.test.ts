@@ -82,6 +82,12 @@ it('treats a changed lens block as a different edit when merging a listing', () 
   expect(merged.file.edit.lens?.vignetting).toBe(false);
 });
 
+it('a rescan adopts the incoming rendered-thumbnail stamp and url when the raw is unchanged', () => {
+  const live = { ...fromLibraryPhoto(fakePhoto()), editRevision: 3 };
+  const incoming = fromLibraryPhoto({ ...fakePhoto(), thumbnailUrl: 'blob:new', thumbnailStamp: 'aaaaaaaaaaaaaaaa' });
+  const merged = mergeLibraryPhoto(live, incoming, { demosaicMethod: 'neural-net', modelSize: 'S' });
+  expect(merged.file).toMatchObject({ thumbnailUrl: 'blob:new', thumbnailStamp: 'aaaaaaaaaaaaaaaa' });
+});
 it('a rescan that changes only the rating adopts it without invalidating', () => {
   const live = { ...fromLibraryPhoto(fakePhoto()), editRevision: 3 };
   const incoming = fromLibraryPhoto({ ...fakePhoto(), rating: 4 });

@@ -37,6 +37,8 @@ export interface QueuedFile {
   name: string;
   originalName: string;
   thumbnailUrl: string | null;
+  /** Stamp of the app-rendered thumbnail `thumbnailUrl` shows; absent while it shows the camera's. */
+  thumbnailStamp?: string;
   metadata: QuickMetadata | null;
   cfaType: CfaType | null;
   status: FileStatus;

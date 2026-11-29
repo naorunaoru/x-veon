@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { decodeRaw, initWasm, setDecodeWorkerFactory } from './raf-decoder';
+import { decodeRaw, initWasm, setDecodeWorkerFactory, thumbnailDecoder } from './raf-decoder';
 
 /** A fake decode worker: answers each request with the next scripted reply, asynchronously. */
 class FakeWorker {
@@ -9,7 +9,7 @@ class FakeWorker {
   terminated = false;
   constructor(private replies: Array<object | 'crash'>) { FakeWorker.created.push(this); }
   postMessage(message: { type: string }) {
-    const reply = this.replies.shift() ?? { type: message.type === 'ping' ? 'pong' : 'done', raw: { width: 1 } };
+    const reply = this.replies.shift() ?? { type: { ping: 'pong', 'decode-binned': 'binned' }[message.type] ?? 'done', raw: { width: 1 } };
     queueMicrotask(() => {
       if (reply === 'crash') this.onerror?.({ message: 'unreachable', preventDefault() {} } as ErrorEvent);
       else this.onmessage?.({ data: reply } as MessageEvent);
@@ -45,5 +45,40 @@ describe('RAW decoder worker', () => {
     const results = await Promise.all([decodeRaw(new ArrayBuffer(1)), decodeRaw(new ArrayBuffer(1))]);
     expect(results).toHaveLength(2);
     expect(FakeWorker.created).toHaveLength(1);
+  });
+
+  it('decodeBinned posts a decode-binned request and resolves with the binned reply', async () => {
+    const binned = { rgb: new Float32Array(3), width: 1, height: 1, factor: 6, originX: 0, originY: 0 };
+    script = [[{ type: 'binned', raw: { width: 1 }, binned, visibleWidth: 6, visibleHeight: 6, prepareError: null }]];
+    const posted: Array<{ type: string }> = [];
+    setDecodeWorkerFactory(() => {
+      const w = new FakeWorker(script.shift() ?? []);
+      const post = w.postMessage.bind(w);
+      w.postMessage = (m: { type: string }) => { posted.push(m); post(m); };
+      return w as unknown as Worker;
+    });
+    const bytes = new ArrayBuffer(8);
+    const out = await thumbnailDecoder().decodeBinned(bytes);
+    expect(posted).toEqual([{ type: 'decode-binned', bytes }]);
+    expect(out).toEqual({ raw: { width: 1 }, binned, visibleWidth: 6, visibleHeight: 6, prepareError: null });
+  });
+
+  it('keeps the thumbnail decoder on its own worker, running concurrently with the default', async () => {
+    script = [[], []];
+    const a = decodeRaw(new ArrayBuffer(1));
+    const b = thumbnailDecoder().decodeBinned(new ArrayBuffer(1));
+    await Promise.resolve();
+    // Both requests have reached their own worker before either has replied.
+    expect(FakeWorker.created).toHaveLength(2);
+    await Promise.all([a, b]);
+  });
+
+  it('replaces only the thumbnail worker after its error', async () => {
+    script = [[], [{ type: 'error', message: 'panic' }], []];
+    await decodeRaw(new ArrayBuffer(1));
+    await expect(thumbnailDecoder().decodeBinned(new ArrayBuffer(1))).rejects.toThrow('panic');
+    await thumbnailDecoder().decodeBinned(new ArrayBuffer(1));
+    await decodeRaw(new ArrayBuffer(1));
+    expect(FakeWorker.created.map((w) => w.terminated)).toEqual([false, true, false]);
   });
 });

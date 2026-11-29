@@ -13,9 +13,16 @@ vi.mock('@/app/services/export-batch', async (importOriginal) => ({
 // Pointer events are fired the way Minimap.test.tsx fires them; jsdom has no PointerEvent class.
 import { cancelBatch, dismissBatch, retryJob, startExport, useExportBatch } from '@/app/services/export-batch';
 import type { BatchJobState, ExportBatch } from '@/app/services/export-batch';
+vi.mock('@/app/services/live-thumbnail', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/services/live-thumbnail')>(),
+  attachLiveCanvas: vi.fn(() => vi.fn()),
+}));
+import { attachLiveCanvas, useLiveThumbnail } from '@/app/services/live-thumbnail';
 import { LibraryColumn } from './LibraryColumn';
 const files = ['a', 'b', 'c'].map(id => ({ ...fromLibraryPhoto(fakePhoto(id)), status: 'done' as const, thumbnailUrl: `blob:${id}` }));
 beforeEach(() => {
+  vi.mocked(attachLiveCanvas).mockClear();
+  useLiveThumbnail.setState({ fileId: null, saving: new Set() });
   for (const mock of [startExport, cancelBatch, dismissBatch, retryJob]) vi.mocked(mock).mockClear();
   useExportBatch.setState({ batch: null });
   useAppStore.setState({ files, filter: 'all', currentId: 'a', selectedIds: ['a'], selectionAnchor: 'a', columnWidth: 1, lastColumnWidth: 1, initialized: true });
@@ -327,4 +334,82 @@ it('Escape closes the filter menu and returns focus to the trigger', () => {
   fireEvent.keyDown(first, { key: 'Escape' });
   expect(screen.queryByRole('menu')).toBeNull();
   expect(document.activeElement).toBe(trigger);
+});
+
+it('reports the intersecting cells to the thumbnail scheduler, in order', async () => {
+  const thumbnails = await import('@/app/services/thumbnails');
+  const report = vi.spyOn(thumbnails, 'setVisibleThumbnails').mockImplementation(() => {});
+  let callback!: IntersectionObserverCallback;
+  const observed = new Set<Element>();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: IntersectionObserverCallback) { callback = cb; }
+    observe(el: Element) { observed.add(el); }
+    unobserve(el: Element) { observed.delete(el); }
+    disconnect() { observed.clear(); }
+  });
+  const fire = (...entries: { target: Element; isIntersecting: boolean }[]) =>
+    act(() => callback(entries as unknown as IntersectionObserverEntry[], {} as IntersectionObserver));
+  try {
+    const { unmount } = render(<LibraryColumn />);
+    const cells = screen.getAllByTestId('column-cell');
+    expect([...observed]).toEqual(cells);
+    fire({ target: cells[2], isIntersecting: true }, { target: cells[0], isIntersecting: true });
+    expect(report).toHaveBeenLastCalledWith(['a', 'c']);
+    fire({ target: cells[0], isIntersecting: false });
+    expect(report).toHaveBeenLastCalledWith(['c']);
+    // A filter drops cells: they are no longer observed, and the new observer reports afresh.
+    act(() => useAppStore.setState({ files: files.slice(0, 2) }));
+    expect(observed.size).toBe(2);
+    fire({ target: screen.getAllByTestId('column-cell')[1], isIntersecting: true });
+    expect(report).toHaveBeenLastCalledWith(['b']);
+    unmount();
+    expect(report).toHaveBeenLastCalledWith([]);
+  } finally {
+    vi.unstubAllGlobals();
+    report.mockRestore();
+  }
+});
+
+it('mounts the live canvas over the img of the current cell only while that photo is live', () => {
+  const { unmount } = render(<LibraryColumn />);
+  expect(document.querySelector('canvas')).toBeNull();
+  // Live for a photo that isn't the current cell: no canvas anywhere.
+  act(() => useLiveThumbnail.setState({ fileId: 'b' }));
+  expect(document.querySelector('canvas')).toBeNull();
+  act(() => useLiveThumbnail.setState({ fileId: 'a' }));
+  const cells = screen.getAllByTestId('column-cell');
+  expect(cells[0].querySelectorAll('canvas')).toHaveLength(1);
+  expect(cells[0].querySelector('img')).not.toBeNull();
+  expect(document.querySelectorAll('canvas')).toHaveLength(1);
+  expect(attachLiveCanvas).toHaveBeenCalledExactlyOnceWith(cells[0].querySelector('canvas'), 'a');
+  const detach = vi.mocked(attachLiveCanvas).mock.results[0].value as ReturnType<typeof vi.fn>;
+  act(() => useLiveThumbnail.setState({ fileId: null }));
+  expect(document.querySelector('canvas')).toBeNull();
+  expect(detach).toHaveBeenCalledTimes(1);
+  unmount();
+});
+
+it('keeps a left photo\'s live canvas, still bound to it, until its save settles', () => {
+  render(<LibraryColumn />);
+  act(() => useLiveThumbnail.setState({ fileId: 'a' }));
+  const cells = screen.getAllByTestId('column-cell');
+  const canvasA = cells[0].querySelector('canvas');
+  const detachA = vi.mocked(attachLiveCanvas).mock.results[0].value as ReturnType<typeof vi.fn>;
+  // Switching to b while a is saved: a's canvas stays, unremounted.
+  act(() => {
+    useAppStore.getState().setCurrent('b');
+    useLiveThumbnail.setState({ fileId: null, saving: new Set(['a']) });
+  });
+  expect(cells[0].querySelector('canvas')).toBe(canvasA);
+  expect(cells[1].querySelector('canvas')).toBeNull();
+  expect(attachLiveCanvas).toHaveBeenCalledOnce();
+  expect(detachA).not.toHaveBeenCalled();
+  act(() => useLiveThumbnail.setState({ fileId: 'b' }));
+  expect(attachLiveCanvas).toHaveBeenLastCalledWith(cells[1].querySelector('canvas'), 'b');
+  expect(cells[0].querySelector('canvas')).toBe(canvasA);
+  // Saved: a's canvas goes; b's stays.
+  act(() => useLiveThumbnail.setState({ saving: new Set() }));
+  expect(cells[0].querySelector('canvas')).toBeNull();
+  expect(detachA).toHaveBeenCalledOnce();
+  expect(cells[1].querySelector('canvas')).not.toBeNull();
 });

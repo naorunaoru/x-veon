@@ -7,6 +7,7 @@ import { createWorkerController } from './controller';
 import { createWorkerLibrary } from './library';
 import { createCache } from './cache';
 import { createListingAssembler, listingFrames } from '../protocol/listing';
+import { photoUrl } from '../protocol/photo-url';
 import { isWorkerToMain, isListingFrame, isPortReply, isPortEvent } from '../protocol/rpc';
 import { realisticFacts } from '../protocol/test-fixtures';
 import type { LibraryPhoto } from '@/host';
@@ -55,7 +56,7 @@ it('rejects malformed boundary data and invalid connect port counts', async () =
 });
 it('cancels a listing while its library iterator is pending without emitting a partial result', async () => {
   let release!: () => void; const wait = new Promise<void>(r => { release = r; }); const messages: unknown[] = [];
-  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({ async *list() { await wait; yield { photos: [], registry: [] }; }, register() {}, setRoots() {}, saveEdit: async () => {}, saveFacts: async () => {}, thumbnail: async () => ({ path: null, facts: null }) }) });
+  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({ async *list() { await wait; yield { photos: [], registry: [] }; }, register() {}, setRoots() {}, saveEdit: async () => {}, saveFacts: async () => {}, thumbnail: async () => ({ path: null, facts: null }), putRenderedThumbnail: async () => {} }) });
   await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
   const pending = c.handleMain({ v: 1, rid: 1, kind: 'list', path: '/photos', folderId: 'f', token: 't', activation: 't', purpose: 'open' });
   await c.handleMain({ v: 1, kind: 'cancel-list', token: 't' }); release(); await pending;
@@ -94,7 +95,7 @@ function heldListings() {
       await new Promise<void>(release => scans.push({ release }));
       yield { photos: [photo], registry: [[photo.id, '/photos/a.RAF']] as [string, string][] };
     }, register() {}, setRoots() {}, async saveEdit(_id, next) { edit = next; },
-    async saveFacts(_id, next) { facts = next; }, async thumbnail() { facts = { ...facts, metadata: { camera: 'extracted', lensModel: '', focalLength: 0, fNumber: 0 } }; return { path: null, facts }; },
+    async saveFacts(_id, next) { facts = next; }, async putRenderedThumbnail() {}, async thumbnail() { facts = { ...facts, metadata: { camera: 'extracted', lensModel: '', focalLength: 0, fNumber: 0 } }; return { path: null, facts }; },
   }) });
   return { controller, scans, published, setEdit(next: typeof edit) { edit = next; } };
 }
@@ -166,7 +167,7 @@ it.each(['thumbnail', 'saveEdit'] as const)('lists B promptly while unrelated A 
  const messages: any[] = [];
  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({
    async *list() { yield { photos: [], registry: [] }; }, register() {}, setRoots() {},
-   async saveEdit() { started(); await gate; }, async saveFacts() {}, async thumbnail() { started(); await gate; return { path: null, facts: null }; },
+   async saveEdit() { started(); await gate; }, async saveFacts() {}, async putRenderedThumbnail() {}, async thumbnail() { started(); await gate; return { path: null, facts: null }; },
  }) });
  await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
  await c.handleMain({ v: 1, kind: 'register', entries: [['a'.repeat(22), '/A/a.RAF']] });
@@ -191,7 +192,7 @@ it('does not carry thumbnail metadata across a RAW source revision', async () =>
  const messages: any[] = []; const item = { ...fakePhoto('a'.repeat(22)), sourceVersion: 'b'.repeat(64) };
  const c = createWorkerController({ postToMain: m => messages.push(m), createLibrary: () => ({
    async *list() { yield { photos: [item], registry: [[item.id, '/photos/a.RAF']] as [string, string][] }; }, register() {}, setRoots() {}, async saveEdit() {}, async saveFacts() {},
-   async thumbnail() { return { path: null, sourceVersion: 'a'.repeat(64), facts: { ...item.facts, metadata: { camera: 'old RAW', lensModel: '', focalLength: 0, fNumber: 0 } } }; },
+   async putRenderedThumbnail() {}, async thumbnail() { return { path: null, sourceVersion: 'a'.repeat(64), facts: { ...item.facts, metadata: { camera: 'old RAW', lensModel: '', focalLength: 0, fNumber: 0 } } }; },
  }) });
  await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
  await c.handleMain({ v: 1, rid: 1, kind: 'thumbnail', id: item.id });
@@ -237,4 +238,52 @@ it('ignores a relative legacy destination registration without stopping the work
  const c = createWorkerController({ postToMain: () => {}, exports: service }); const log = vi.spyOn(console, 'error').mockImplementation(() => {});
  try { await expect(c.handleMain({ v: 1, kind: 'export-destination', token: 'dest-001', path: 'relative.avif' })).resolves.toBeUndefined(); expect(log).toHaveBeenCalledWith('Ignored a relative export destination'); }
  finally { log.mockRestore(); }
+});
+it('stores a rendered thumbnail without a save stamp, and the next facts event carries its stamped URL', async () => {
+ const item = { ...fakePhoto('a'.repeat(22)), sourceVersion: 'b'.repeat(64) }; const stored: unknown[][] = [];
+ const c = createWorkerController({ postToMain: () => {}, createLibrary: () => ({
+   async *list() { yield { photos: [structuredClone(item)], registry: [[item.id, '/photos/a.RAF']] as [string, string][] }; }, register() {}, setRoots() {}, async saveEdit() {}, async saveFacts() {},
+   async putRenderedThumbnail(...args) { stored.push(args); }, async thumbnail() { return { path: null, sourceVersion: item.sourceVersion, facts: item.facts }; },
+ }) });
+ await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
+ const [a, b] = ports(); await c.handleMain({ v: 1, kind: 'connect' }, [a]);
+ await c.handleMain({ v: 1, rid: 1, kind: 'list', path: '/photos', folderId: 'f', token: 't', activation: 't', purpose: 'open' });
+ await c.handleMain({ v: 1, kind: 'watch', path: '/photos', folderId: 'f', activation: 't' });
+ const stamp = '0123456789abcdef';
+ expect(await portRequest(b, { v: 1, rid: 2, op: 'putThumbnail', id: item.id, jpeg: new Uint8Array([1, 2, 3]).buffer, stamp, sourceVersion: item.sourceVersion })).toEqual({ v: 1, rid: 2, ok: true });
+ expect(stored).toEqual([[item.id, new Uint8Array([1, 2, 3]), stamp, item.sourceVersion]]);
+ const events: any[] = []; b.on('message', ({ data }) => { if (isPortEvent(data)) events.push(data); });
+ await c.handleMain({ v: 1, rid: 3, kind: 'thumbnail', id: item.id });
+ expect(events).toHaveLength(1);
+ expect(events[0].photos[0]).toMatchObject({ id: item.id, thumbnailUrl: `xveon-photo://thumb/${item.id}/${stamp}`, thumbnailStamp: stamp });
+});
+it('overlays a thumbnail stored while a listing was held onto the listing and later facts, but not across a RAW revision', async () => {
+ const item = { ...fakePhoto('a'.repeat(22)), thumbnailUrl: photoUrl('thumb', 'a'.repeat(22)), sourceVersion: 'b'.repeat(64) };
+ let version = item.sourceVersion; const holds: (() => void)[] = []; const published: LibraryPhoto[][] = [];
+ const assembler = createListingAssembler((_folder, photos) => published.push(photos), (_token, error) => { throw new Error(error); });
+ const c = createWorkerController({ postToMain: frame => { if (isListingFrame(frame)) assembler.push(frame); }, createLibrary: () => ({
+   async *list() {
+     // The photo is read before the put lands.
+     const photo = { ...structuredClone(item), sourceVersion: version };
+     await new Promise<void>(release => holds.push(release));
+     yield { photos: [photo], registry: [[photo.id, '/photos/a.RAF']] as [string, string][] };
+   }, register() {}, setRoots() {}, async saveEdit() {}, async saveFacts() {}, async putRenderedThumbnail() {},
+   async thumbnail() { return { path: null, sourceVersion: version, facts: item.facts }; },
+ }) });
+ await c.handleMain({ v: 1, kind: 'session', key: 'a2V5', cacheDir: '/cache' });
+ await c.handleMain({ v: 1, kind: 'watch', path: '/photos', folderId: 'f', activation: 't' });
+ const [a, b] = ports(); await c.handleMain({ v: 1, kind: 'connect' }, [a]);
+ const events: any[] = []; b.on('message', ({ data }) => { if (isPortEvent(data)) events.push(data); });
+ const stamp = '0123456789abcdef', stamped = { thumbnailUrl: photoUrl('thumb', item.id, stamp), thumbnailStamp: stamp };
+ const scan = c.replace(); await tick();
+ expect(await portRequest(b, { v: 1, rid: 1, op: 'putThumbnail', id: item.id, jpeg: new Uint8Array([1]).buffer, stamp, sourceVersion: item.sourceVersion })).toEqual({ v: 1, rid: 1, ok: true });
+ holds[0](); await scan;
+ expect(published.at(-1)![0]).toMatchObject(stamped);
+ await c.handleMain({ v: 1, rid: 2, kind: 'thumbnail', id: item.id });
+ expect(events.at(-1).photos[0]).toMatchObject(stamped);
+ // The RAW changed after the put: its new revision has no rendered thumbnail.
+ version = 'c'.repeat(64);
+ const rescan = c.replace(); await tick(); holds[1](); await rescan;
+ expect(published.at(-1)![0]).toMatchObject({ sourceVersion: version, thumbnailUrl: item.thumbnailUrl });
+ expect(published.at(-1)![0].thumbnailStamp).toBeUndefined();
 });

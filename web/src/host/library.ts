@@ -184,8 +184,12 @@ export function createWebLibrary(options: {
       cachedMethods: old?.cachedMethods ?? [],
     };
     await records.putFile(record);
-    persisted.set(id, record);
-    photos.set(id, { ...photo, edit, rating, facts });
+    // A thumbnail stored while this was written keeps its URL and stamp; this record may have replaced the stamp.
+    const stamp = persisted.get(id)?.thumbnailStamp;
+    const replaced = stamp !== undefined && stamp !== record.thumbnailStamp;
+    persisted.set(id, replaced ? { ...record, thumbnailStamp: stamp } : record);
+    photos.set(id, { ...(photos.get(id) ?? photo), edit, rating, facts });
+    if (replaced) await records.setThumbnailStamp(id, stamp);
   }
   async function saveFacts(id: string, facts: PhotoFacts): Promise<void> {
     assertDatabaseActive(options.dbName);
@@ -197,6 +201,25 @@ export function createWebLibrary(options: {
     persisted.set(id, record);
     const photo = photos.get(id);
     if (photo) photos.set(id, { ...photo, facts });
+  }
+  async function putThumbnail(id: string, jpeg: Blob, stamp: string): Promise<string> {
+    assertDatabaseActive(options.dbName);
+    const gone = () => clearing || removed.has(id) || !photos.has(id);
+    if (gone()) throw new Error('Photo is no longer in the library.');
+    await imports.get(id);
+    assertDatabaseActive(options.dbName);
+    if (gone()) throw new Error('Photo is no longer in the library.');
+    // The stamp follows the file, so a crash in between only costs a re-render.
+    await opfs.writeThumbnail(id, jpeg);
+    await records.setThumbnailStamp(id, stamp);
+    const photo = photos.get(id);
+    if (gone() || !photo) throw new Error('Photo is no longer in the library.');
+    const url = URL.createObjectURL(jpeg);
+    const previous = persisted.get(id);
+    if (previous) persisted.set(id, { ...previous, thumbnailStamp: stamp });
+    photos.set(id, { ...photo, thumbnailUrl: url, thumbnailStamp: stamp });
+    release([photo]);
+    return url;
   }
   async function remove(id: string): Promise<void> {
     assertDatabaseActive(options.dbName);
@@ -245,6 +268,7 @@ export function createWebLibrary(options: {
       if (!bytes) throw new Error('RAW file not found in storage. Please re-add this file.');
       return bytes;
     },
+    putThumbnail: (id, jpeg, stamp) => track(putThumbnail(id, jpeg, stamp)),
     saveFacts: (id, facts) => track(saveFacts(id, facts)),
     save: (id, edit, rating, facts) => track(save(id, edit, rating, facts)),
     remove: (id) => track(remove(id)),

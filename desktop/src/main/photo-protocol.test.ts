@@ -28,6 +28,8 @@ it('streams only registered files in opened real roots and thumbnails in the rea
   for (const id of ['b', 'z']) expect((await request('raw', id)).status).toBe(404);
   expect(await (await request('thumb', 'a')).text()).toBe('thumbnail'); thumbPath = outside; expect((await request('thumb', 'a')).status).toBe(404);
   expect((await handler({ url: `xveon-photo://raw/${'a'.repeat(22)}`, method: 'POST' })).status).toBe(404);
+  thumbPath = thumb;
+  expect(await (await handler({ url: `xveon-photo://thumb/${'a'.repeat(22)}/0123456789abcdef`, method: 'GET' })).text()).toBe('thumbnail');
 });
 
 it.for(['second-resolution', 'leaf-before-open', 'parent-before-open'])('rejects outside bytes after a controlled %s symlink swap', async (phase, context) => {

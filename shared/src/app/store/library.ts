@@ -36,6 +36,7 @@ export interface LibrarySlice {
   updateFileProgress: (id: string, current: number, total: number) => void;
   setFileResult: (id: string, result: ProcessingResultMeta, method: DemosaicMethod) => void;
   setFileThumbnail: (id: string, thumbnailUrl: string | null, metadata: QuickMetadata | null) => void;
+  setRenderedThumbnail: (id: string, thumbnailUrl: string, stamp: string) => void;
   setFileLensProfile: (fileId: string, profile: LensProfile | null) => void;
   setProcessingFileId: (id: string | null) => void;
   restoreFromDb: (files: QueuedFile[], settings: RestoredSettings) => void;
@@ -108,6 +109,9 @@ export const createLibrarySlice: Slice<LibrarySlice> = (set, get) => ({
 
   setFileThumbnail: (id, thumbnailUrl, metadata) =>
     set((state) => ({ files: state.files.map((f) => (f.id === id ? { ...f, thumbnailUrl, metadata } : f)) })),
+
+  setRenderedThumbnail: (id, thumbnailUrl, stamp) =>
+    set((state) => ({ files: state.files.map((f) => (f.id === id ? { ...f, thumbnailUrl, thumbnailStamp: stamp } : f)) })),
 
   setFileLensProfile: (fileId, profile) =>
     set((state) => ({ files: state.files.map((f) => (f.id === fileId ? { ...f, lensProfile: profile } : f)) })),

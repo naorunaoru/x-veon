@@ -6,8 +6,11 @@ import { useAppStore } from '@/app/store';
 import { CELL_GAP, COLUMN_STRIDE, maxColumns, shownIds } from '@/app/store/selection';
 import { isDefaultPhotoEdit } from '@/app/photo-edit';
 import { dismissBatch, exportMarks, useExportBatch } from '@/app/services/export-batch';
+import { setVisibleThumbnails } from '@/app/services/thumbnails';
+import { useLiveThumbnail } from '@/app/services/live-thumbnail';
 import { ExportFoot } from './ExportFoot';
 import { FilterMenu } from './FilterMenu';
+import { LiveThumbnailCanvas } from './LiveThumbnailCanvas';
 import './LibraryColumn.css';
 
 export function LibraryColumn() {
@@ -23,6 +26,8 @@ export function LibraryColumn() {
   const toggleSelectAll = useAppStore((s) => s.toggleSelectAll);
   const setColumnWidth = useAppStore((s) => s.setColumnWidth);
   const toggleColumn = useAppStore((s) => s.toggleColumn);
+  const liveId = useLiveThumbnail((s) => s.fileId);
+  const saving = useLiveThumbnail((s) => s.saving);
   const batch = useExportBatch((s) => s.batch);
   const marks = useMemo(() => exportMarks(batch), [batch]);
   // The width under the pointer while the edge is dragged; applied on release.
@@ -48,6 +53,34 @@ export function LibraryColumn() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Tell the thumbnail scheduler which cells are on screen. Rebuilt when the set of cells changes;
+  // a hidden column has no cells and so reports none.
+  const cellsKey = hasFiles && columnWidth > 0 ? shown.map((f) => f.id).join('\n') : null;
+  useEffect(() => {
+    const root = cellsRef.current;
+    if (cellsKey === null || !root) return;
+    const cells = [...root.querySelectorAll<HTMLElement>('[data-id]')];
+    const intersecting = new Set<string>();
+    let reported: string | null = null;
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.id;
+        if (id === undefined) continue;
+        if (entry.isIntersecting) intersecting.add(id); else intersecting.delete(id);
+      }
+      const ids = cells.map((c) => c.dataset.id!).filter((id) => intersecting.has(id));
+      const key = ids.join('\n');
+      if (key === reported) return;
+      reported = key;
+      setVisibleThumbnails(ids);
+    }, { root });
+    for (const cell of cells) observer.observe(cell);
+    return () => {
+      observer.disconnect();
+      setVisibleThumbnails([]);
+    };
+  }, [cellsKey]);
 
   if (!hasFiles) return null;
   if (columnWidth === 0) {
@@ -108,6 +141,7 @@ export function LibraryColumn() {
               role="option"
               className="xv-cell"
               data-testid="column-cell"
+              data-id={f.id}
               aria-selected={selected.has(f.id)}
               data-current={current || undefined}
               data-rating={f.rating}
@@ -116,6 +150,8 @@ export function LibraryColumn() {
               onClick={(e) => clickCell(f.id, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })}
             >
               {f.thumbnailUrl && <img src={f.thumbnailUrl} alt="" draggable={false} />}
+              {/* A left photo keeps its last live frame until its save puts the new thumbnail in the img. */}
+              {((current && liveId === f.id) || saving.has(f.id)) && <LiveThumbnailCanvas className="xv-cell__live" fileId={f.id} />}
               {!isDefaultPhotoEdit(f.edit) && <span className="xv-cell__edited" />}
               {f.rating > 0 && <span className="xv-cell__stars" aria-hidden>{'★'.repeat(f.rating)}</span>}
               {f.rating < 0 && <span className="xv-cell__reject" aria-hidden>✕</span>}

@@ -24,6 +24,8 @@ export interface PersistedFile {
   cachedMethods: DemosaicMethod[]; // deprecated — kept for schema compat
   lensProfile: LensProfile | null;
   addedAt: number;
+  /** Stamp of the app-rendered thumbnail stored for this photo; absent while it holds the camera's. */
+  thumbnailStamp?: string;
   sidecar?: SidecarProperties;
   /** Legacy shape, read only; absent once a record has been saved in the new shape. */
   editMethod?: DemosaicMethod | null;
@@ -61,6 +63,23 @@ export function createFileStorage(dbName: string) {
         };
       });
     },
+    setThumbnailStamp: async (id: string, stamp: string): Promise<void> => {
+      const db = await openDatabase(dbName);
+      assertDatabaseActive(dbName);
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction('files', 'readwrite');
+        const store = tx.objectStore('files');
+        let missing = false;
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Thumbnail stamp write failed.'));
+        tx.onabort = () => reject(missing ? new Error('Photo is no longer in the library.') : tx.error ?? new Error('Thumbnail stamp write aborted.'));
+        const request = store.get(id);
+        request.onsuccess = () => {
+          if (!request.result) { missing = true; tx.abort(); return; }
+          store.put({ ...(request.result as PersistedFile), thumbnailStamp: stamp });
+        };
+      });
+    },
     deleteFile: (id: string) => transact(dbName, 'files', 'readwrite', (store) => store.delete(id)),
   };
 }
@@ -71,6 +90,7 @@ export function fromRecord(p: PersistedFile, thumbnailUrl: string | null): Libra
     originalName: p.originalName,
     fileSize: p.fileSize,
     thumbnailUrl,
+    ...(p.thumbnailStamp ? { thumbnailStamp: p.thumbnailStamp } : {}),
     ...(p.sidecar ? readSidecar(p.sidecar) : { rating: 0, editing: 'saved', editingNote: null, edit: legacyEdit(p) }),
     facts: {
       cfaType: p.cfaType,
@@ -106,6 +126,7 @@ export function toRecord(
     ...recordFacts(facts),
     cachedMethods: [],
     addedAt,
+    ...(previous?.thumbnailStamp ? { thumbnailStamp: previous.thumbnailStamp } : {}),
     sidecar: encodeSidecar({ edit, rating }, unknownProperties(previous?.sidecar ?? {})),
   };
 }

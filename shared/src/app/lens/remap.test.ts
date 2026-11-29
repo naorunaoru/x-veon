@@ -6,7 +6,7 @@ import { XT3 } from '@/lib/lens/fuji-fixtures';
 import type { ProcessingMetadata, ProcessingResultMeta } from '@/lib/types';
 import type { LensProfile } from '@/lib/lensfun-types';
 import { fakePhoto } from '@/test/fake-host';
-import { lensFrameFor, lensRemapForFile, resolvedLensFor } from './remap';
+import { lensFrameFor, lensRemapForFile, resolvedLensFor, scaleLensFrame } from './remap';
 
 const profile: LensProfile = {
   lensModel: 'XF35mmF2 R WR', mount: 'Fujifilm X', cropfactor: 1.5, calibCropfactor: 1.5, calibAspectRatio: 1.5,
@@ -83,5 +83,29 @@ describe('lensFrameFor', () => {
   });
   it('is null before a result exists', () => {
     expect(lensFrameFor({ ...file, result: null })).toBeNull();
+  });
+});
+
+describe('scaleLensFrame', () => {
+  it('scales a frame to a binned image', () => {
+    const f = scaleLensFrame({ width: 6000, height: 4000, centre: [3010, 1995], halfDiagPx: 3600 },
+      { factor: 6, originX: 2, originY: 1, width: 999, height: 666 });
+    expect(f).toEqual({ width: 999, height: 666, centre: [3008 / 6, 1994 / 6], halfDiagPx: 600 });
+  });
+  it('derives centre and half-diagonal when the frame has none', () => {
+    const f = scaleLensFrame({ width: 6000, height: 4000 }, { factor: 6, originX: 2, originY: 1, width: 999, height: 666 });
+    expect(f.centre).toEqual([2998 / 6, 1999 / 6]);
+    expect(f.halfDiagPx).toBeCloseTo(Math.hypot(6000, 4000) / 12, 9);
+  });
+});
+
+describe('lensRemapForFile at reduced size', () => {
+  it('builds the same correction for a binned image as for the full one', () => {
+    const { width, height } = file.result!.exportData;
+    const full = lensRemapForFile(file, {})!;
+    const small = lensRemapForFile(file, {}, { factor: 6, originX: 0, originY: 0, width: Math.floor(width / 6), height: Math.floor(height / 6) })!;
+    expect(small.halfDiagPx).toBeCloseTo(full.halfDiagPx / 6, 6);
+    expect(small.scale).toBeCloseTo(full.scale, 3);
+    for (let i = 0; i < full.table.length; i++) expect(small.table[i]).toBeCloseTo(full.table[i], 4);
   });
 });

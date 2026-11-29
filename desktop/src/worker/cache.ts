@@ -83,6 +83,24 @@ export function createCache(opts: { dir: string; limitBytes?: number }) {
       try { const stat = await fs.stat(target); if (!stat.isFile()) return false; await touch(target); return true; }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
     },
+    // The jpeg lands before the stamp, so a stamp on disk always has its image.
+    async putRendered(key: string, jpeg: Uint8Array, stamp: string): Promise<void> {
+      await put(file(key, 'rendered.jpg'), jpeg);
+      await put(file(key, 'rendered.stamp'), stamp);
+    },
+    // Optional, and read for every listed photo: anything unreadable is no rendered thumbnail.
+    // Not touched here: eviction ages a key by its newest file, and the facts and head reads that
+    // come with every listing and every served thumbnail already refresh theirs.
+    async getRendered(key: string): Promise<{ path: string; stamp: string } | null> {
+      const image = file(key, 'rendered.jpg'), stampFile = file(key, 'rendered.stamp');
+      try {
+        const stamp = await fs.readFile(stampFile, 'utf8');
+        if (!/^[0-9a-f]{16}$/.test(stamp) || !(await fs.stat(image)).isFile()) return null;
+        return { path: image, stamp };
+      } catch {
+        return null;
+      }
+    },
     // Kept outside PhotoFacts: null metadata can also mean extraction completed.
     async hasHead(key: string): Promise<boolean> {
       const target = file(key, 'head');
@@ -96,7 +114,7 @@ export function createCache(opts: { dir: string; limitBytes?: number }) {
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
       const entries = new Map<string, { files: string[]; size: number; used: number }>();
       for (const name of names) {
-        const match = /^([a-f0-9]{64})\.(json|jpg|head)$/.exec(name);
+        const match = /^([a-f0-9]{64})\.(json|jpg|head|rendered\.jpg|rendered\.stamp)$/.exec(name);
         if (!match) continue;
         const target = path.join(dir, name);
         try {

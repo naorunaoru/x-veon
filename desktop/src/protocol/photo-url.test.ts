@@ -11,3 +11,10 @@ it('rejects trailing line breaks without normalizing the input', () => {
   expect(parsePhotoUrl(`xveon-photo://raw/${id}\n`)).toBeNull();
   expect(() => photoUrl('raw', id + '\n')).toThrow('Invalid photo URL');
 });
+const stamp = '0123456789abcdef';
+it('round trips a stamped thumbnail URL and builds it without a stamp by default', () => {
+  expect(parsePhotoUrl(photoUrl('thumb', id, stamp))).toEqual({ kind: 'thumb', id, stamp });
+  expect(photoUrl('thumb', id, stamp)).toBe(`xveon-photo://thumb/${id}/${stamp}`);
+  expect(photoUrl('thumb', id)).toBe(`xveon-photo://thumb/${id}`);
+});
+it.each([`xveon-photo://thumb/${id}?q=1`, `xveon-photo://thumb/${id}/x/y`, `xveon-photo://thumb/${id}/${stamp.toUpperCase()}`, `xveon-photo://thumb/${id}/${stamp}/`, `xveon-photo://thumb/${id}/abc`, `xveon-photo://raw/${id}/${stamp}`])('rejects %s', raw => expect(parsePhotoUrl(raw)).toBeNull());

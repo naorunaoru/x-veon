@@ -100,7 +100,7 @@ export function mergeLibraryPhoto(live: QueuedFile, incoming: QueuedFile, defaul
     && lensEditEquals(live.edit, incoming.edit) && live.rating === incoming.rating;
   return { invalidate: false, file: {
     ...live,
-    name: incoming.name, thumbnailUrl: incoming.thumbnailUrl,
+    name: incoming.name, thumbnailUrl: incoming.thumbnailUrl, thumbnailStamp: incoming.thumbnailStamp,
     editing: incoming.editing, editingNote: incoming.editingNote,
     metadata: incoming.metadata ?? live.metadata, cfaType: next.cfaType,
     lensProfile: incoming.lensProfile ?? live.lensProfile,
