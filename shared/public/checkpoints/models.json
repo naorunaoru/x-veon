@@ -1,115 +1,61 @@
 {
-  "bayer_w16_base": {
-    "epoch": 362,
-    "base_width": 16,
-    "stages": 2,
-    "cfa_type": "bayer",
-    "checkpoint_version": "v7.1.0",
-    "checkpoint_major": 7,
-    "architecture_tag": "v7",
-    "param_count": 201752,
-    "size_mb": 0.8,
+  "unified_w18_base": {
+    "epoch": 368,
+    "base_width": 18,
+    "stages": 3,
+    "cfa_type": "unified",
+    "anchor_mode": "dir8",
+    "refine_head": true,
+    "decomp_mode": "coh_gated",
+    "in_channels": 7,
+    "checkpoint_version": "v8.0.0",
+    "checkpoint_major": 8,
+    "architecture_tag": "v8",
+    "param_count": 2253413,
+    "size_mb": 8.9,
     "dtype": "float32",
-    "file": "bayer_w16_base.onnx",
-    "source_sha256": "8f4d20fef1dcdd531d00eae9b0e73798b53ec09402830ca44ec90d31e436bc93",
+    "file": "unified_w18_base.onnx",
+    "source_sha256": "7fcc05354813d1ff98178811fbbcc6d74fe7aa66dd46fd3e820b58b9bb0ac5c7",
     "registry_status": "stable",
-    "train_psnr": 33.1055,
-    "val_psnr": 32.658,
-    "train_loss": 0.014587,
-    "val_loss": 0.0155,
+    "train_psnr": 30.4793,
+    "val_psnr": 30.6259,
+    "train_loss": 0.016791,
+    "val_loss": 0.016859,
     "wgsl": {
-      "generator_version": "1.0.0",
+      "generator_version": "1.1.0",
       "programs": {
         "fp32": {
-          "file": "bayer_w16_base.fp32.program.json",
-          "sha256": "bbaad9b32a6022aabd667a4e6468de0ebd9816452b63c718e90656d7d4060041",
+          "file": "unified_w18_base.fp32.program.json",
+          "sha256": "6d1bac61b9340e5244e00fb0e010f08c789dcb701f0c2a4023b11ad70b0125a4",
           "weights": {
-            "file": "bayer_w16_base.fp32.weights.bin",
-            "bytes": 808752,
-            "sha256": "c52d4e5f07a635b4c1541ee21b960d5508f415e41d19607b9fd542e29e53de75"
+            "file": "unified_w18_base.fp32.weights.bin",
+            "bytes": 9053712,
+            "sha256": "290bc0604184a61c624fb8f24877163bd7e690122ad9bb6e30767423ec76821d"
           },
           "verified": {
-            "sha256": "bbaad9b32a6022aabd667a4e6468de0ebd9816452b63c718e90656d7d4060041",
-            "weights_sha256": "c52d4e5f07a635b4c1541ee21b960d5508f415e41d19607b9fd542e29e53de75",
-            "max_abs": 1.7881393432617188e-06,
-            "tolerance": 0.00011725325117111206,
-            "tiles": 7,
-            "at": "2026-11-08T20:12:22+00:00"
+            "sha256": "6d1bac61b9340e5244e00fb0e010f08c789dcb701f0c2a4023b11ad70b0125a4",
+            "weights_sha256": "290bc0604184a61c624fb8f24877163bd7e690122ad9bb6e30767423ec76821d",
+            "max_abs": 7.3909759521484375e-06,
+            "tolerance": 3.04396612405777e-05,
+            "tiles": 15,
+            "at": "2026-12-01T19:35:42+00:00"
           }
         },
         "fp16": {
-          "file": "bayer_w16_base.fp16.program.json",
-          "sha256": "d95100c9a7ac4cc1ce60be6b148905ec083901be5fc28d1fcc667ea7f1d0d5be",
+          "file": "unified_w18_base.fp16.program.json",
+          "sha256": "7020a934c138b47f7d03cc7a04301d37b4eaefa1fd74a12e08851179bea9301a",
           "weights": {
-            "file": "bayer_w16_base.fp16.weights.bin",
-            "bytes": 406832,
-            "sha256": "efff2b72ebe1fb97b828bb64912861adc52a3966cdfcebf5cfc6acb249f75c74"
+            "file": "unified_w18_base.fp16.weights.bin",
+            "bytes": 4542224,
+            "sha256": "77509298fc70798891df0c706b080ec9b93c634fdb7e8abcea91576e24383079"
           },
           "verified": {
-            "sha256": "d95100c9a7ac4cc1ce60be6b148905ec083901be5fc28d1fcc667ea7f1d0d5be",
-            "weights_sha256": "efff2b72ebe1fb97b828bb64912861adc52a3966cdfcebf5cfc6acb249f75c74",
-            "max_abs": 0.001905202865600586,
-            "tolerance": 0.023430750234222412,
-            "tiles": 7,
-            "at": "2026-11-08T20:12:22+00:00"
-          }
-        }
-      }
-    }
-  },
-  "xtrans_w16_base": {
-    "epoch": 378,
-    "base_width": 16,
-    "stages": 2,
-    "cfa_type": "xtrans",
-    "checkpoint_version": "v7.1.0",
-    "checkpoint_major": 7,
-    "architecture_tag": "v7",
-    "param_count": 560835,
-    "size_mb": 2.2,
-    "dtype": "float32",
-    "file": "xtrans_w16_base.onnx",
-    "source_sha256": "92e7f29024ac41d966df9fa6718f4fd5248fe0c439fbb8493e0b114a1dadedd4",
-    "registry_status": "stable",
-    "train_psnr": 32.8246,
-    "val_psnr": 32.3759,
-    "train_loss": 0.015227,
-    "val_loss": 0.016091,
-    "wgsl": {
-      "generator_version": "1.0.0",
-      "programs": {
-        "fp32": {
-          "file": "xtrans_w16_base.fp32.program.json",
-          "sha256": "709061146cadc0a256ab42225184920009a4d86cab8e2338d8911e9d3c60aca3",
-          "weights": {
-            "file": "xtrans_w16_base.fp32.weights.bin",
-            "bytes": 2246528,
-            "sha256": "7cb338795d654e8c865f2db53adeed12c518f4aed3e23bbda393bc2df1eb60ba"
-          },
-          "verified": {
-            "sha256": "709061146cadc0a256ab42225184920009a4d86cab8e2338d8911e9d3c60aca3",
-            "weights_sha256": "7cb338795d654e8c865f2db53adeed12c518f4aed3e23bbda393bc2df1eb60ba",
-            "max_abs": 2.5033950805664062e-06,
-            "tolerance": 2.567055354118347e-05,
-            "tiles": 7,
-            "at": "2026-11-08T20:12:23+00:00"
-          }
-        },
-        "fp16": {
-          "file": "xtrans_w16_base.fp16.program.json",
-          "sha256": "b6a3666a60fb2a39b99cbffacf9c5dcae928fef24194b58fe2f9e733d7b05345",
-          "weights": {
-            "file": "xtrans_w16_base.fp16.weights.bin",
-            "bytes": 1126272,
-            "sha256": "6e74389cb705aa394199d4cc66b2741d55fcd12f252f5a87741c0fa36ce18c1e"
-          },
-          "verified": {
-            "sha256": "b6a3666a60fb2a39b99cbffacf9c5dcae928fef24194b58fe2f9e733d7b05345",
-            "weights_sha256": "6e74389cb705aa394199d4cc66b2741d55fcd12f252f5a87741c0fa36ce18c1e",
-            "max_abs": 0.002827361226081848,
-            "tolerance": 0.02587569223175049,
-            "tiles": 7,
-            "at": "2026-11-08T20:12:23+00:00"
+            "sha256": "7020a934c138b47f7d03cc7a04301d37b4eaefa1fd74a12e08851179bea9301a",
+            "weights_sha256": "77509298fc70798891df0c706b080ec9b93c634fdb7e8abcea91576e24383079",
+            "max_abs": 0.011455804109573364,
+            "tolerance": 0.021774856908416747,
+            "tiles": 15,
+            "at": "2026-12-01T19:35:42+00:00"
           }
         }
       }

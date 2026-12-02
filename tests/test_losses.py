@@ -15,7 +15,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from losses import GAMMA, MEAN_FLOOR, TOE, DemosaicLoss, EncodedPSNR, FFTMagnitudeLoss, encode, encode_pair  # noqa: E402
+from losses import (  # noqa: E402
+    GAMMA,
+    MEAN_FLOOR,
+    TOE,
+    DemosaicLoss,
+    DirectionalGradientLoss,
+    EncodedPSNR,
+    FFTMagnitudeLoss,
+    encode,
+    encode_pair,
+)
 
 
 def _pair(seed: int = 0, level: float = 0.1) -> tuple[torch.Tensor, torch.Tensor]:
@@ -155,6 +165,16 @@ class FFTMagnitudeTest(unittest.TestCase):
         on_raw = float(FFTMagnitudeLoss()(pred, target))
         self.assertAlmostEqual(float(components["fft"]), on_encoded, places=6)
         self.assertNotAlmostEqual(on_encoded, on_raw, places=3)
+
+    def test_hann_window_and_directional_gradient_terms(self) -> None:
+        target = _texture()
+        pred = _blur(target)
+        plain, _ = DemosaicLoss()(pred, target)
+        total, comps = DemosaicLoss(fft_weight=0.1, fft_hann=True, grad_weight=0.25)(pred, target)
+        self.assertEqual(set(comps), {"l1", "fft", "grad8", "total"})
+        expected = float(plain) + 0.1 * float(comps["fft"]) + 0.25 * float(comps["grad8"])
+        self.assertAlmostEqual(float(total), expected, places=6)
+        self.assertAlmostEqual(float(DirectionalGradientLoss()(*encode_pair(target, target))), 0.0, places=7)
 
 
 if __name__ == "__main__":

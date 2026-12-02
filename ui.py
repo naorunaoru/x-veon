@@ -142,11 +142,14 @@ def plot_training_history(checkpoint_dir: str) -> tuple:
     COMP_COLORS = {
         "l1": "#1f77b4", "l1_recon": "#4169e1", "l1_known": "#6495ed",
         "huber": "#1f77b4", "huber_recon": "#4169e1", "huber_known": "#6495ed",
-        "fft": "#17becf", "color_bias": "#8c564b",
+        "fft": "#17becf", "grad8": "#ff7f0e", "color_bias": "#8c564b",
     }
     # Map component names to their config weight keys.
     # l1_recon/l1_known are sub-components of l1 — use l1_weight for them.
     def _get_weight(comp):
+        if comp == "grad8":
+            w = cfg.get("grad_weight")
+            return w if w is not None else 1.0
         if cfg.get("recon_only"):
             if comp == "l1_recon":
                 w = cfg.get("l1_weight")

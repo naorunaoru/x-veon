@@ -55,8 +55,13 @@ class LinearDataset(Dataset):
         olpf_sigma: tuple[float, float] = (0.0, 0.0),
         downscale_prob: float = 0.0,
         group_images: int = 32,
+        return_rgb_only: bool = False,
+        pad_margin: int = 0,
     ):
-        self.patch_size = patch_size
+        self.return_rgb_only = return_rgb_only
+        self.pad_margin = pad_margin
+        self.base_patch_size = patch_size
+        self.patch_size = patch_size + 2 * pad_margin
         self.augment = augment
         self.noise_sigma = noise_sigma
         self.shot_noise = shot_noise
@@ -66,10 +71,11 @@ class LinearDataset(Dataset):
         self.group_images = group_images
         self.data_dir = data_dir
 
-        self.pattern = CFA_REGISTRY[cfa_type]
+        effective_cfa = "xtrans" if cfa_type == "unified" else cfa_type
+        self.pattern = CFA_REGISTRY[effective_cfa]
         self.period = cfa_period(self.pattern)
-        alignment = patch_alignment(self.pattern)
-        assert patch_size % alignment == 0, (
+        alignment = 16 if cfa_type == "unified" else patch_alignment(self.pattern)
+        assert self.base_patch_size % alignment == 0, (
             f"patch_size must be divisible by {alignment} "
             f"(lcm of CFA period {self.period} and UNet factor 16)"
         )
@@ -79,28 +85,12 @@ class LinearDataset(Dataset):
         else:
             if data_dir is None:
                 raise ValueError("Either data_dir or files must be provided")
-            # Find .npy files (exclude _lum.npy and _meta.npy)
-            self.data_files = sorted([
-                os.path.join(data_dir, f) for f in os.listdir(data_dir)
-                if f.endswith('.npy') and not f.endswith('_meta.npy') and not f.endswith('_lum.npy')
-            ])
-
-            # Optional filtering
-            if filter_file is not None:
-                with open(filter_file) as f:
-                    allowed = set(json.load(f))
-                self.data_files = [
-                    p for p in self.data_files
-                    if os.path.splitext(os.path.basename(p))[0] in allowed
-                ]
-
-            if max_images:
-                self.data_files = self.data_files[:max_images]
+            self.data_files = self.find_files(data_dir, max_images=max_images, filter_file=filter_file)
 
         if not self.data_files:
-            raise ValueError(f"No .npy files found")
+            raise ValueError("No .npy files found")
 
-        self.cfa = make_cfa_mask(patch_size, patch_size, self.pattern)
+        self.cfa = make_cfa_mask(self.patch_size, self.patch_size, self.pattern)
 
     @staticmethod
     def find_files(
@@ -187,6 +177,9 @@ class LinearDataset(Dataset):
                 pad = ks // 2
                 kernel = _gaussian_kernel_2d(ks, sigma, 3)
                 rgb = F.conv2d(rgb.unsqueeze(0), kernel, padding=pad, groups=3).squeeze(0)
+
+        if self.return_rgb_only:
+            return ref
 
         cfa_img = mosaic(rgb, self.cfa)
 

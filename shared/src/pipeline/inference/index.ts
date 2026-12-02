@@ -1,4 +1,4 @@
-import { resolveModel } from './model-selection';
+import { MODEL_WIDTHS, resolveManifestKey, resolveModel } from './model-selection';
 import { parseProgram, type Precision } from './program';
 import { ProgramRunner } from './program-runner';
 import type { CfaType, ModelSize, ModelIdentity } from '@/lib/types';
@@ -16,6 +16,8 @@ export interface ModelMeta {
   source_sha256?: string;
   epoch?: number;
   base_width?: number;
+  cfa_type?: string;
+  in_channels?: number;
   param_count?: number;
   size_mb?: number;
   dtype?: string;
@@ -29,7 +31,7 @@ export interface ModelMeta {
 
 type Manifest = Record<string, ModelMeta>;
 
-// Runners keyed by manifest key (e.g. "xtrans_w16_base"), at the precision given to init
+// Runners keyed by manifest key (e.g. "unified_w18_base"), at the precision given to init
 const runners = new Map<string, Promise<ProgramRunner>>();
 // Currently active model per CFA type
 const active = new Map<CfaType, string>();
@@ -42,8 +44,6 @@ let device: GPUDevice | null = null;
 let precision: Precision = 'fp32';
 
 const CHECKPOINTS_DIR = './checkpoints';
-
-const SIZE_TO_WIDTH: Record<ModelSize, number> = { S: 16, M: 32, L: 64 };
 
 /**
  * Always revalidated: a stale manifest has no wgsl field, and the program and weights files keep
@@ -67,10 +67,9 @@ async function fetchManifest(manifestUrl: string): Promise<Manifest> {
   return manifest;
 }
 
-/** The manifest key for a given CFA type and base width, if that model exists. */
-function resolveModelKey(cfaType: CfaType, width: number): string | null {
-  const key = `${cfaType === 'xtrans' ? 'xtrans' : 'bayer'}_w${width}_base`;
-  return manifest[key] ? key : null;
+/** The manifest key for a given CFA type and model size, if that model exists. */
+function resolveModelKey(cfaType: CfaType, size: ModelSize): string | null {
+  return resolveManifestKey(manifest, cfaType, size) ?? null;
 }
 
 async function loadRunner(key: string): Promise<ProgramRunner> {
@@ -101,8 +100,8 @@ function getOrLoadRunner(key: string): Promise<ProgramRunner> {
 /** Check which model sizes are available in the manifest for a CFA type. */
 function getAvailableSizes(cfaType: CfaType): Set<ModelSize> {
   const sizes = new Set<ModelSize>();
-  for (const [size, width] of Object.entries(SIZE_TO_WIDTH) as [ModelSize, number][]) {
-    if (resolveModelKey(cfaType, width)) sizes.add(size);
+  for (const size of Object.keys(MODEL_WIDTHS) as ModelSize[]) {
+    if (resolveModelKey(cfaType, size)) sizes.add(size);
   }
   return sizes;
 }
@@ -123,9 +122,8 @@ async function initModels(
   initPromise = (async () => {
     manifest = await fetchManifest(`${CHECKPOINTS_DIR}/models.json`);
 
-    const width = SIZE_TO_WIDTH[size];
     for (const cfaType of ['xtrans', 'bayer'] as CfaType[]) {
-      const key = resolveModelKey(cfaType, width);
+      const key = resolveModelKey(cfaType, size);
       if (!key) {
         console.warn(`No ${size} model for ${cfaType}`);
         continue;
@@ -145,9 +143,8 @@ async function initModels(
  */
 async function switchModelSize(size: ModelSize): Promise<void> {
   if (size === currentSize) return;
-  const width = SIZE_TO_WIDTH[size];
   const keys = (['xtrans', 'bayer'] as CfaType[])
-    .map((cfaType) => [cfaType, resolveModelKey(cfaType, width)] as const)
+    .map((cfaType) => [cfaType, resolveModelKey(cfaType, size)] as const)
     .filter((entry): entry is readonly [CfaType, string] => entry[1] !== null);
   if (keys.length === 0) throw new Error(`No ${size} model is available`);
   for (const [, key] of keys) await getOrLoadRunner(key);
@@ -156,7 +153,7 @@ async function switchModelSize(size: ModelSize): Promise<void> {
 }
 
 /**
- * GPU-resident batch inference: f32 [batchSize, 5, ps, ps] in, f32 [batchSize, 3, ps, ps] out.
+ * GPU-resident batch inference: f32 [batchSize, 7, ps, ps] in, f32 [batchSize, 3, ps, ps] out.
  * The input buffer must be on the device given to init, with STORAGE usage. The output buffer
  * stays the runner's: it is valid until the next batch, and dispose does nothing.
  */

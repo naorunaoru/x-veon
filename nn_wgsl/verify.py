@@ -15,6 +15,7 @@ import torch
 
 import export_onnx
 from cfa import CFA_REGISTRY, make_channel_masks, make_model_input
+from splat import splat_raw_cfa_gather
 
 from .cli import MANIFEST, PRECISIONS, write_manifest
 from .run_wgpu import run_program
@@ -63,6 +64,47 @@ def raw_tiles(path: Path, tile: int, count: int = RAW_TILES) -> list[tuple[str, 
     return out
 
 
+def _build_inputs(cfa_type: str, tile: int, raws: Sequence[Path]) -> tuple[list[str], np.ndarray]:
+    """Build 7-channel model inputs (names, x) covering synthetic, CA-splatted, and raw tiles."""
+    names: list[str] = []
+    batches: list[torch.Tensor] = []
+    synth = export_onnx.verify_tiles(tile)
+
+    sensors = ("xtrans", "bayer") if cfa_type == "unified" else (cfa_type,)
+    for sensor in sensors:
+        masks = make_channel_masks(tile, tile, CFA_REGISTRY[sensor])
+        for label, m in synth.items():
+            names.append(f"{sensor} {label}" if cfa_type == "unified" else label)
+            batches.append(make_model_input(m, masks))
+
+    if cfa_type == "unified":
+        pat_x = torch.from_numpy(
+            np.tile(CFA_REGISTRY["xtrans"], ((tile + 5) // 6, (tile + 5) // 6))[:tile, :tile]
+        ).long().unsqueeze(0)
+        dr = torch.full((1, 2, tile, tile), 1.35)
+        db = torch.full((1, 2, tile, tile), -1.10)
+        names.append("xtrans CA-splatted tile")
+        batches.append(splat_raw_cfa_gather(synth["tile"], pat_x, dr, db))
+
+    matched_sensors: set[str] = set()
+    for r in raws:
+        rcfa = raw_cfa_type(r)
+        if rcfa not in sensors:
+            continue
+        matched_sensors.add(rcfa)
+        masks = make_channel_masks(tile, tile, CFA_REGISTRY[rcfa])
+        for label, crop in raw_tiles(r, tile):
+            names.append(label)
+            batches.append(make_model_input(crop, masks))
+
+    missing = [s for s in sensors if s not in matched_sensors]
+    if missing:
+        print(f"warning: no {', '.join(missing)} raw given; those sensor paths use synthetic tiles only")
+
+    x = torch.cat(batches, dim=0).numpy().astype(np.float32)
+    return names, np.ascontiguousarray(x)
+
+
 def check(entry_key: str, out_dir: Path, raws: Sequence[Path]) -> dict[str, dict[str, Any]]:
     """Run both precisions against ONNX Runtime; per precision: pass, max_abs, tolerance, worst tile, tiles."""
     manifest: dict[str, Any] = json.loads((out_dir / MANIFEST).read_text())
@@ -70,7 +112,7 @@ def check(entry_key: str, out_dir: Path, raws: Sequence[Path]) -> dict[str, dict
     wgsl = entry.get("wgsl")
     if not wgsl:
         raise SystemExit(f"{entry_key}: no wgsl field; run generate first")
-    cfa_type = entry["cfa_type"]
+    cfa_type = str(entry.get("cfa_type", "unified"))
     programs = {p: json.loads((out_dir / wgsl["programs"][p]["file"]).read_text()) for p in PRECISIONS}
     weights = {p: (out_dir / wgsl["programs"][p]["weights"]["file"]).read_bytes() for p in PRECISIONS}
     for p in PRECISIONS:     # the files must be the ones the manifest describes
@@ -80,15 +122,7 @@ def check(entry_key: str, out_dir: Path, raws: Sequence[Path]) -> dict[str, dict
             raise SystemExit(f"{entry_key} {p}: files do not match models.json; run generate")
     tile = programs["fp32"]["io"]["tile"]
 
-    tiles: list[tuple[str, torch.Tensor]] = list(export_onnx.verify_tiles(tile).items())
-    matching = [r for r in raws if raw_cfa_type(r) == cfa_type]
-    if matching:
-        for r in matching:
-            tiles += raw_tiles(r, tile)
-    else:
-        print(f"{entry_key}: no {cfa_type} raw given; verifying on the synthetic tiles only")
-    masks = make_channel_masks(tile, tile, CFA_REGISTRY[cfa_type])
-    x = make_model_input(torch.cat([t for _, t in tiles]), masks).numpy().astype(np.float32)
+    names, x = _build_inputs(cfa_type, tile, raws)
 
     session = ort.InferenceSession(str(out_dir / entry["file"]), providers=["CPUExecutionProvider"])
     ref = session.run(None, {session.get_inputs()[0].name: x})[0]
@@ -98,7 +132,7 @@ def check(entry_key: str, out_dir: Path, raws: Sequence[Path]) -> dict[str, dict
         got = run_program(programs[p], weights[p], x)
         max_abs = 0.0
         worst: tuple[float, float, str] = (-1.0, 0.0, "")      # ratio to tolerance, tolerance, tile
-        for i, (name, _) in enumerate(tiles):
+        for i, name in enumerate(names):
             if not np.isfinite(got[i]).all():
                 raise SystemExit(f"{entry_key} {p}: non-finite output on {name}")
             diff = float(np.max(np.abs(got[i] - ref[i])))
@@ -107,7 +141,7 @@ def check(entry_key: str, out_dir: Path, raws: Sequence[Path]) -> dict[str, dict
             if diff / tol > worst[0]:
                 worst = (diff / tol, tol, name)
         results[p] = {"pass": worst[0] <= 1.0, "max_abs": max_abs, "tolerance": worst[1],
-                      "worst_tile": worst[2], "worst_ratio": worst[0], "tiles": len(tiles)}
+                      "worst_tile": worst[2], "worst_ratio": worst[0], "tiles": len(names)}
     return results
 
 

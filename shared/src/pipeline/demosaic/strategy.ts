@@ -1,5 +1,5 @@
 import type { CfaType, DemosaicMethod } from '@/lib/types';
-import type { ChannelMasks } from '../types';
+import type { CaRemapTable } from '@/lib/lens/raw-ca-correct';
 import type { PipelineContext, ProcessOptions } from '../context';
 
 export type TraditionalMethod = Exclude<DemosaicMethod, 'neural-net'>;
@@ -19,8 +19,9 @@ export interface DemosaicInput {
   pattern: Uint32Array;     // period × period, row-major, R=0 G=1 B=2
   period: number;
   cfaType: CfaType;
-  masks: ChannelMasks;      // per-channel patch masks for the neural net
   clipNorm: [number, number, number];
+  /** Optional lateral-CA table (splatted directly in v8 neural-net, or pre-aligned for traditional methods). */
+  caRemap?: CaRemapTable | null;
 }
 
 /**

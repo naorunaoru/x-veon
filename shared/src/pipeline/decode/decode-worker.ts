@@ -7,8 +7,10 @@
  * after any failed decode instead of reusing the instance.
  */
 import init, { decode_image, type Image } from '../../../crates/rawloader-wasm/pkg/rawloader_wasm.js';
+import { estimateRawCa } from '@/lib/lens/auto-ca';
+import { fujiFrameCentre, parseFujiTables } from '@/lib/lens/fuji-tables';
 import { binCfa } from '../preprocess/bin';
-import { channelClips, prepareCfa } from '../preprocess/preprocessor';
+import { channelClips, prepareCfa, visibleRect } from '../preprocess/preprocessor';
 import type { PreparedCfa, RawImage, RawMeta } from '../types';
 
 const ready = init();
@@ -31,7 +33,7 @@ type Request =
   | { type: 'decode-binned'; bytes: ArrayBuffer };
 
 /** Decode a file and prepare its CFA; the full readout is dropped, only its metadata is kept. */
-function decodeAndPrepare(bytes: ArrayBuffer): {
+function decodeAndPrepare(bytes: ArrayBuffer, measureCa: boolean): {
   raw: RawMeta; prepared: PreparedCfa | null; prepareError: string | null;
 } {
   const img = decode_image(new Uint8Array(bytes));
@@ -69,6 +71,26 @@ function decodeAndPrepare(bytes: ArrayBuffer): {
   let prepareError: string | null = null;
   try {
     prepared = prepareCfa(raw);
+    if (measureCa) {
+      const vis = visibleRect(raw.width, raw.height, raw.crops);
+      const centre = raw.fujiLens ? fujiFrameCentre(raw.fujiLens.frame, raw.width, raw.height, vis) : null;
+      const parsedFuji = raw.fujiLens ? parseFujiTables(raw.fujiLens) : null;
+      const halfDiagPx = parsedFuji && parsedFuji.halfDiagPx > 0 ? parsedFuji.halfDiagPx : undefined;
+      prepared.autoCa = estimateRawCa({
+        data: prepared.data,
+        lut: prepared.lut,
+        width: prepared.width,
+        height: prepared.height,
+        padTop: prepared.padTop,
+        padLeft: prepared.padLeft,
+        visibleWidth: prepared.visibleWidth,
+        visibleHeight: prepared.visibleHeight,
+        pattern: prepared.cfa.pattern,
+        period: prepared.cfa.period,
+        centre,
+        halfDiagPx,
+      });
+    }
   } catch (err) {
     prepareError = err instanceof Error ? err.message : String(err);
   }
@@ -84,7 +106,7 @@ self.onmessage = async (e: MessageEvent<Request>) => {
       self.postMessage({ type: 'pong' });
       return;
     }
-    const { raw, prepared, prepareError } = decodeAndPrepare(e.data.bytes);
+    const { raw, prepared, prepareError } = decodeAndPrepare(e.data.bytes, e.data.type === 'decode');
     if (e.data.type === 'decode-binned') {
       const binned = prepared ? binCfa(prepared, channelClips()) : null;
       self.postMessage({

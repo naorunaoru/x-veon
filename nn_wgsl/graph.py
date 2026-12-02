@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 import onnx
-from onnx import helper, numpy_helper, shape_inference
+from onnx import TensorProto, helper, numpy_helper, shape_inference
 
 
 class UnsupportedModel(ValueError):
@@ -37,8 +37,12 @@ class Graph:
     output: str
 
 
-SUPPORTED_OPS = {"Slice", "ReduceMean", "Clip", "Div", "Concat", "Reshape", "Transpose",
-                 "Conv", "Relu", "DepthToSpace", "Mul", "Add"}
+SUPPORTED_OPS = {
+    "Slice", "ReduceMean", "ReduceSum", "ReduceMin", "MaxPool",
+    "Clip", "Div", "Concat", "Reshape", "Transpose",
+    "Conv", "Relu", "DepthToSpace", "Mul", "Add", "Sub",
+    "Max", "Min", "Abs", "Neg", "Reciprocal", "Greater", "And", "Cast",
+}
 
 
 def _reject(op: str, attr: str, value: Any) -> UnsupportedModel:
@@ -66,18 +70,23 @@ def _const_float(op: str, name: str, what: str, inits: dict[str, np.ndarray]) ->
     return float(inits[name].reshape(-1)[0])
 
 
-def _check_conv(attrs: dict[str, Any], inputs: tuple[str, ...], inits: dict[str, np.ndarray]) -> dict[str, Any]:
+def _check_conv(attrs: dict[str, Any], inputs: tuple[str, ...], inits: dict[str, np.ndarray],
+                shapes: dict[str, tuple[int, ...]]) -> dict[str, Any]:
     if attrs.get("auto_pad", "NOTSET") != "NOTSET":
         raise _reject("Conv", "auto_pad", attrs["auto_pad"])
-    if attrs.get("group", 1) != 1:
-        raise _reject("Conv", "group", attrs["group"])
     if inputs[1] not in inits or inits[inputs[1]].ndim != 4:
         raise _reject("Conv", "weight", f"non-constant or not 4-D {inputs[1]!r}")
     if len(inputs) > 2 and inputs[2] and inputs[2] not in inits:
         raise _reject("Conv", "bias", f"non-constant {inputs[2]!r}")
-    kh, kw = inits[inputs[1]].shape[2:]
+    w = inits[inputs[1]]
+    cout, cin_per_group, kh, kw = w.shape
+    group = int(attrs.get("group", 1))
+    in_ch = shapes[inputs[0]][1]
+    # Allow standard dense conv (group == 1) and depthwise conv (group == cout == in_ch, cin_per_group == 1).
+    if group != 1 and not (group > 1 and cin_per_group == 1 and cout == group and in_ch == group):
+        raise _reject("Conv", "group", group)
     kernel = tuple(attrs.get("kernel_shape", (kh, kw)))
-    if kernel != (kh, kw) or kh != kw or kh not in (1, 2, 3):
+    if kernel != (kh, kw) or kh != kw or kh not in (1, 2, 3, 5, 7, 9):
         raise _reject("Conv", "kernel_shape", kernel)
     dil = tuple(attrs.get("dilations", (1, 1)))
     if dil != (1, 1):
@@ -85,20 +94,71 @@ def _check_conv(attrs: dict[str, Any], inputs: tuple[str, ...], inits: dict[str,
     strides = tuple(attrs.get("strides", (1, 1)))
     if len(strides) != 2 or strides[0] != strides[1] or strides[0] not in (1, 2):
         raise _reject("Conv", "strides", strides)
+    if group > 1 and strides[0] != 1:
+        raise _reject("Conv", "strides", strides)
     pads = tuple(attrs.get("pads", (0, 0, 0, 0)))
     if (len(pads) != 4 or pads[0] != pads[2] or pads[1] != pads[3]
             or any(p < 0 or p > (kh - 1) // 2 for p in pads)):
         raise _reject("Conv", "pads", pads)
-    return {"group": 1, "dilations": dil, "kernel_shape": kernel, "strides": strides, "pads": pads}
+    return {"group": group, "dilations": dil, "kernel_shape": kernel, "strides": strides, "pads": pads}
+
+
+def _check_maxpool(attrs: dict[str, Any]) -> dict[str, Any]:
+    if attrs.get("auto_pad", "NOTSET") != "NOTSET":
+        raise _reject("MaxPool", "auto_pad", attrs["auto_pad"])
+    if attrs.get("ceil_mode", 0) != 0:
+        raise _reject("MaxPool", "ceil_mode", attrs["ceil_mode"])
+    if attrs.get("storage_order", 0) != 0:
+        raise _reject("MaxPool", "storage_order", attrs["storage_order"])
+    dil = tuple(attrs.get("dilations", (1, 1)))
+    if dil != (1, 1):
+        raise _reject("MaxPool", "dilations", dil)
+    strides = tuple(attrs.get("strides", (1, 1)))
+    if strides != (1, 1):
+        raise _reject("MaxPool", "strides", strides)
+    if "kernel_shape" not in attrs:
+        raise _reject("MaxPool", "kernel_shape", "absent")
+    kernel = tuple(int(v) for v in attrs["kernel_shape"])
+    if len(kernel) != 2 or kernel[0] != kernel[1] or kernel[0] not in (3, 5):
+        raise _reject("MaxPool", "kernel_shape", kernel)
+    kh = kernel[0]
+    pads = tuple(int(v) for v in attrs.get("pads", (0, 0, 0, 0)))
+    if pads != (kh // 2,) * 4:
+        raise _reject("MaxPool", "pads", pads)
+    return {"kernel_shape": kernel, "strides": strides, "pads": pads}
+
+
+def _check_reduce(op: str, inputs: tuple[str, ...], attrs: dict[str, Any],
+                  inits: dict[str, np.ndarray], allowed_axes: set[tuple[int, ...]]) -> dict[str, Any]:
+    if attrs.get("keepdims", 1) != 1:
+        raise _reject(op, "keepdims", attrs["keepdims"])
+    if attrs.get("noop_with_empty_axes", 0) != 0:
+        raise _reject(op, "noop_with_empty_axes", attrs["noop_with_empty_axes"])
+    if len(inputs) >= 2 and inputs[1]:
+        raw_axes = _const_ints(op, inputs[1], "axes", inits)
+    elif "axes" in attrs:
+        raw_axes = tuple(int(x) for x in attrs["axes"])
+    else:
+        raise _reject(op, "axes", "absent")
+    if any(not -4 <= a < 4 for a in raw_axes):
+        raise _reject(op, "axes", raw_axes)
+    axes = tuple(sorted({a % 4 for a in raw_axes}))
+    if len(axes) != len(raw_axes) or axes not in allowed_axes:
+        raise _reject(op, "axes", raw_axes)
+    return {"axes": axes, "keepdims": 1}
 
 
 ALLOWED_ATTRS: dict[str, set[str]] = {
     "Conv": {"auto_pad", "group", "kernel_shape", "dilations", "strides", "pads"},
+    "MaxPool": {"auto_pad", "ceil_mode", "dilations", "kernel_shape", "pads", "storage_order", "strides"},
     "DepthToSpace": {"blocksize", "mode"},
-    "ReduceMean": {"keepdims", "noop_with_empty_axes"},
+    "ReduceMean": {"keepdims", "noop_with_empty_axes", "axes"},
+    "ReduceSum": {"keepdims", "noop_with_empty_axes", "axes"},
+    "ReduceMin": {"keepdims", "noop_with_empty_axes", "axes"},
     "Reshape": {"allowzero"},
     "Transpose": {"perm"},
     "Concat": {"axis"},
+    "Cast": {"to", "saturate"},
 }
 
 
@@ -108,7 +168,9 @@ def _check_node(op: str, inputs: tuple[str, ...], attrs: dict[str, Any],
         if k not in ALLOWED_ATTRS.get(op, set()):
             raise _reject(op, k, v)
     if op == "Conv":
-        return _check_conv(attrs, inputs, inits)
+        return _check_conv(attrs, inputs, inits, shapes)
+    if op == "MaxPool":
+        return _check_maxpool(attrs)
     if op == "DepthToSpace":
         mode = attrs.get("mode", "DCR")
         if mode not in ("CRD", "DCR"):
@@ -119,16 +181,15 @@ def _check_node(op: str, inputs: tuple[str, ...], attrs: dict[str, Any],
             raise _reject(op, "blocksize", attrs["blocksize"])
         return {"blocksize": int(attrs["blocksize"]), "mode": mode}
     if op == "ReduceMean":
-        if attrs.get("keepdims", 1) != 1:
-            raise _reject(op, "keepdims", attrs["keepdims"])
-        if attrs.get("noop_with_empty_axes", 0) != 0:
-            raise _reject(op, "noop_with_empty_axes", attrs["noop_with_empty_axes"])
-        if len(inputs) < 2:
-            raise _reject(op, "axes", "absent")
-        axes = _const_ints(op, inputs[1], "axes", inits)
-        if sorted(axes) != [2, 3]:
-            raise _reject(op, "axes", axes)
-        return {"axes": (2, 3), "keepdims": 1}
+        return _check_reduce(op, inputs, attrs, inits, {(2, 3)})
+    if op == "ReduceSum":
+        return _check_reduce(op, inputs, attrs, inits, {(1,), (2, 3), (1, 2, 3)})
+    if op == "ReduceMin":
+        return _check_reduce(op, inputs, attrs, inits, {(1,)})
+    if op == "Cast":
+        if attrs.get("to") != TensorProto.FLOAT:
+            raise _reject("Cast", "to", attrs.get("to"))
+        return {"to": int(TensorProto.FLOAT)}
     if op == "Clip":
         out: dict[str, Any] = {"min": None, "max": None}
         for i, key in ((1, "min"), (2, "max")):
@@ -228,6 +289,8 @@ def load_graph(path: str | Path) -> Graph:
             raise UnsupportedModel(f"unsupported op {n.op_type}")
         if n.domain not in ("", "ai.onnx"):
             raise UnsupportedModel(f"{n.op_type}: domain={n.domain}")
+        if len(n.output) != 1:
+            raise UnsupportedModel(f"{n.op_type}: {len(n.output)} outputs")
         inputs = tuple(n.input)
         raw = {a.name: _attr_value(a) for a in n.attribute}
         attrs = _check_node(n.op_type, inputs, raw, inits, shapes)

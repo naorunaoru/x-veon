@@ -1,14 +1,21 @@
 import type { QueuedFile } from '@/app/store';
 import { lensPickKey } from '@/app/store/lens';
+import { autoCaCurves } from '@/lib/lens/auto-ca';
+import type { LensCurves } from '@/lib/lens/curves';
 import { effectiveLensEdit } from '@/lib/lens/edit';
-import { parseFujiTables, type FujiKnots } from '@/lib/lens/fuji-tables';
+import { fujiCurves, parseFujiTables, type FujiKnots } from '@/lib/lens/fuji-tables';
 import type { LensProfile } from '@/lib/lensfun-types';
 import type { ProcessingResultMeta } from '@/lib/types';
 import { buildLensTable, type LensFrame, type LensRemap } from '@/renderer/lens-table';
 import { resolveLens, type ResolvedLens } from './resolve';
 
-/** What a photo's decode tells the lens correction: the camera's tables and the texture they apply to. */
-interface Decoded { result: ProcessingResultMeta; camera: FujiKnots | null; frame: LensFrame }
+/** What a photo's decode tells the lens correction: the camera's tables, measured CA, and the texture they apply to. */
+interface Decoded {
+  result: ProcessingResultMeta;
+  measured: Pick<LensCurves, 'caRed' | 'caBlue'> | null;
+  camera: FujiKnots | null;
+  frame: LensFrame;
+}
 
 /** An image made by averaging factor×factor blocks from (originX, originY) of the decoded one. */
 export interface ReducedFrame { factor: number; originX: number; originY: number; width: number; height: number }
@@ -29,13 +36,24 @@ function decodedOf(file: QueuedFile, reduced?: ReducedFrame): Decoded | null {
   if (!result) return null;
   const fuji = result.metadata.fujiCorrection;
   const camera = fuji ? parseFujiTables(fuji) : null;
+  const measured = result.metadata.autoCa ? autoCaCurves(result.metadata.autoCa) : null;
   const frame: LensFrame = { width: result.exportData.width, height: result.exportData.height };
   if (fuji?.centre) frame.centre = fuji.centre;
   if (camera && camera.halfDiagPx > 0) frame.halfDiagPx = camera.halfDiagPx;
-  return { result, camera, frame: reduced ? scaleLensFrame(frame, reduced) : frame };
+  return { result, measured, camera, frame: reduced ? scaleLensFrame(frame, reduced) : frame };
 }
 
-function resolveDecoded(file: QueuedFile, picks: Record<string, LensProfile>, { result, camera, frame }: Decoded): ResolvedLens {
+function bakedCaOf({ result, measured, camera }: Decoded): Pick<LensCurves, 'caRed' | 'caBlue'> | null {
+  const kind = result.metadata.bakedCa;
+  if (kind === 'measured') return measured;
+  if (kind === 'camera' && camera) {
+    const c = fujiCurves(camera);
+    return { caRed: c.caRed, caBlue: c.caBlue };
+  }
+  return null;
+}
+
+function resolveDecoded(file: QueuedFile, picks: Record<string, LensProfile>, { result, measured, camera, frame }: Decoded): ResolvedLens {
   const edit = effectiveLensEdit(file.edit);
   // The result's focal length and f-number, else the quick metadata's; 0 means unknown.
   const known = (x: number, quick: number | undefined) => (x > 0 ? x : quick ?? 0);
@@ -45,6 +63,7 @@ function resolveDecoded(file: QueuedFile, picks: Record<string, LensProfile>, { 
     : null;
   return resolveLens({
     edit,
+    measured,
     camera,
     lensfun: file.lensProfile,
     picked,
@@ -65,10 +84,42 @@ export function resolvedLensFor(file: QueuedFile, picks: Record<string, LensProf
   return decoded && resolveDecoded(file, picks, decoded);
 }
 
-/** The remap the renderer applies to this photo; null when nothing is to be corrected. The canvas and the export both ask for it here. */
+/**
+ * The remap the renderer applies to this photo; null when nothing remains to be corrected on GPU.
+ * When `processRaw` already aligned CA on the raw CFA (`metadata.bakedCa`), only the residual ratio
+ * `m_wanted / m_baked` goes to `opendrt.wgsl` (which collapses to null in Auto with CA on, avoiding
+ * double resampling while keeping UI toggles and manual sliders live at 60 fps).
+ */
 export function lensRemapForFile(file: QueuedFile, picks: Record<string, LensProfile>, reduced?: ReducedFrame): LensRemap | null {
   const decoded = decodedOf(file, reduced);
   if (!decoded) return null;
   const { distortion, ca, vignetting } = effectiveLensEdit(file.edit);
-  return buildLensTable(resolveDecoded(file, picks, decoded).curves, { distortion, ca, vignetting }, decoded.frame);
+  const resolved = resolveDecoded(file, picks, decoded);
+  const baked = bakedCaOf(decoded);
+  if (!baked) {
+    return buildLensTable(resolved.curves, { distortion, ca, vignetting }, decoded.frame);
+  }
+
+  const sameSource = ca && resolved.sources.ca === decoded.result.metadata.bakedCa;
+  const residualChannel = (
+    wanted: ((r: number) => number) | null,
+    bakedFn: ((r: number) => number) | null,
+  ): ((r: number) => number) | null => {
+    if (sameSource) return null;
+    const wFn = ca ? wanted : null;
+    if (!wFn && !bakedFn) return null;
+    return (rho) => (wFn ? wFn(rho) : 1) / (bakedFn ? bakedFn(rho) : 1);
+  };
+
+  const residualCurves: LensCurves = {
+    ...resolved.curves,
+    caRed: residualChannel(resolved.curves.caRed, baked.caRed),
+    caBlue: residualChannel(resolved.curves.caBlue, baked.caBlue),
+  };
+  const residualCaActive = Boolean(residualCurves.caRed || residualCurves.caBlue);
+  return buildLensTable(
+    residualCurves,
+    { distortion, ca: residualCaActive, vignetting },
+    decoded.frame,
+  );
 }

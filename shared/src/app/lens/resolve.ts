@@ -3,7 +3,7 @@ import type { LensEdit } from '@/lib/lens/edit';
 import { fujiCurves, type FujiKnots } from '@/lib/lens/fuji-tables';
 import type { LensProfile } from '@/lib/lensfun-types';
 
-export type LensSourceKind = 'camera' | 'lensfun' | 'manual' | 'none';
+export type LensSourceKind = 'measured' | 'camera' | 'lensfun' | 'manual' | 'none';
 type Correction = 'distortion' | 'ca' | 'vignetting';
 type Sources = Record<Correction, LensSourceKind>;
 
@@ -48,6 +48,7 @@ const usable = (profile: LensProfile | null | undefined): profile is LensProfile
  */
 export function resolveLens(args: {
   edit: LensEdit;
+  measured?: Pick<LensCurves, 'caRed' | 'caBlue'> | null;
   camera: FujiKnots | null;
   lensfun: LensProfile | null;
   picked: LensProfile | null | undefined;
@@ -55,14 +56,17 @@ export function resolveLens(args: {
   fNumber: number;
   halfDiagPx: number;
 }): ResolvedLens {
-  const { edit, camera, lensfun, picked, focal, fNumber, halfDiagPx } = args;
+  const { edit, measured = null, camera, lensfun, picked, focal, fNumber, halfDiagPx } = args;
+  const fromMeasured: LensCurves = measured
+    ? { ...NO_CURVES, caRed: measured.caRed, caBlue: measured.caBlue }
+    : NO_CURVES;
   const fromLensfun = (profile: LensProfile | null | undefined) =>
     ['lensfun', usable(profile) ? lensfunCurves(profile, focal, fNumber) : NO_CURVES] as const;
   const { source } = edit;
 
   let resolved: Pick<ResolvedLens, 'curves' | 'sources'>;
   if (source === 'manual') resolved = firstWith([]);
-  else if (source === 'auto') resolved = firstWith([['camera', camera ? fujiCurves(camera) : NO_CURVES], fromLensfun(lensfun)]);
+  else if (source === 'auto') resolved = firstWith([['measured', fromMeasured], ['camera', camera ? fujiCurves(camera) : NO_CURVES], fromLensfun(lensfun)]);
   else resolved = firstWith([fromLensfun(picked)]);
 
   const manualLive = source === 'manual' || (source === 'auto' && CORRECTIONS.every((c) => resolved.sources[c] === 'none'));
@@ -112,9 +116,19 @@ export function lensStatus(args: {
 
   const used = new Set(CORRECTIONS.map((c) => resolved.sources[c]).filter((s) => s !== 'none'));
   if (resolved.manualLive) return line(named('No profile', ' for ', exifLens));
-  if (used.size === 2) {
+  if (used.size > 1) {
+    const labels: Record<'camera' | 'lensfun' | 'measured', string> = {
+      camera: 'Camera',
+      lensfun: 'Lensfun',
+      measured: 'Measured',
+    };
+    const summary = (['camera', 'lensfun', 'measured'] as const)
+      .filter((k) => used.has(k))
+      .map((k) => labels[k])
+      .join(' + ');
     const { distortion, ca, vignetting } = resolved.sources;
-    return { line: 'Camera + Lensfun', detail: `Distortion: ${distortion} · CA: ${ca} · Vignetting: ${vignetting}` };
+    return { line: summary, detail: `Distortion: ${distortion} · CA: ${ca} · Vignetting: ${vignetting}` };
   }
+  if (used.has('measured')) return line(named('Measured CA', ' · ', exifLens));
   return line(used.has('camera') ? named('Camera', ' · ', exifLens) : named('Lensfun', ' · ', lensfunModel ?? ''));
 }

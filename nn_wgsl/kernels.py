@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""WGSL text for the emitter's three kernel kinds, and the weight layout the conv kernel reads.
+"""WGSL text for the emitter's kernel kinds, and the weight layouts the conv kernels read.
 
-- conv: a Conv with its bias, an optional Relu and an optional DepthToSpace on the store; its
+- conv: a dense Conv with its bias, an optional Relu and an optional DepthToSpace on the store; its
   input may be several tensors read as one channel concatenation.
-- gather: one output element per invocation from an expression (data movement and elementwise ops).
-- mean: a per-tile, per-channel mean over the spatial axes.
+- dwconv: a depthwise Conv (group == cin == cout) with its bias and an optional Relu.
+- gather: one output element per invocation from an expression (data movement, elementwise ops,
+  local 3x3/5x5 MaxPool, and small channel reductions).
+- mean / sum: per-tile spatial reductions into f32.
 
 Every kernel binds its destination at 0, its inputs from 1, and the program's `Run` uniform at 15.
 Tensors are NCHW, stored as f32 or f16 (`DType`); a tile's elements are contiguous, and a tensor's
@@ -95,9 +97,10 @@ def gather_kernel(expr: Expr, elems: int, dst: DType = "f32") -> tuple[str, list
     return code, [gx, gy, 1]
 
 
-def mean_kernel(expr: Expr, channels: int, plane: int) -> tuple[str, list[int]]:
-    """dst[tile, c] = mean of root(tile, c * plane + k) over k < plane; one workgroup per (tile, c)."""
+def reduce_spatial_kernel(expr: Expr, channels: int, plane: int, divide: bool = True) -> tuple[str, list[int]]:
+    """dst[tile, c] = sum (or mean when `divide`) of root(tile, c * plane + k) over k < plane."""
     n = MEAN_THREADS
+    store = f"part[0] / {float(plane)!r}f" if divide else "part[0]"
     code = "\n".join([
         RUN,
         "@group(0) @binding(0) var<storage, read_write> dst: array<f32>;",
@@ -116,9 +119,91 @@ def mean_kernel(expr: Expr, channels: int, plane: int) -> tuple[str, list[int]]:
         "    if (li < w) { part[li] = part[li] + part[li + w]; }",
         "    workgroupBarrier();",
         "  }",
-        f"  if (li == 0u) {{ dst[tile * {channels}u + c] = part[0] / {float(plane)!r}f; }}",
+        f"  if (li == 0u) {{ dst[tile * {channels}u + c] = {store}; }}",
         "}", ""])
     return code, [1, 1, channels]
+
+
+def mean_kernel(expr: Expr, channels: int, plane: int) -> tuple[str, list[int]]:
+    """dst[tile, c] = mean of root(tile, c * plane + k) over k < plane; one workgroup per (tile, c)."""
+    return reduce_spatial_kernel(expr, channels, plane, divide=True)
+
+
+@dataclass(frozen=True)
+class DwConvSpec:
+    channels: int
+    k: int
+    pads: tuple[int, int]
+    hw: tuple[int, int]
+    relu: bool
+    src: DType = "f32"
+    dst: DType = "f32"
+    wts: DType = "f32"
+
+
+def dwconv_weights(w: np.ndarray, b: np.ndarray | None, wts: DType = "f32") -> tuple[np.ndarray, np.ndarray]:
+    """Depthwise weights [C, k*k] padded to 4-element alignment in `wts`, and bias [C] padded to 4 in f32."""
+    c, _, kh, kw = w.shape
+    flat_w = w.reshape(-1)
+    pad_w = ceil_div(flat_w.size, 4) * 4
+    wp = np.zeros(pad_w, np.float32)
+    wp[:flat_w.size] = flat_w
+    pad_b = ceil_div(c, 4) * 4
+    bp = np.zeros(pad_b, np.float32)
+    if b is not None:
+        bp[:c] = b
+    return np.ascontiguousarray(wp, NUMPY[wts]), np.ascontiguousarray(bp, "<f4")
+
+
+def dwconv_kernel(s: DwConvSpec) -> tuple[str, list[int]]:
+    """Depthwise k×k stride-1 convolution: one invocation per (c, y, x) output element."""
+    h, w = s.hw
+    c, k, (ph, pw) = s.channels, s.k, s.pads
+    elems = c * h * w
+    plane = h * w
+    gx, gy = _groups(ceil_div(elems, GATHER_THREADS))
+    load_x = "src0[base + u32(iy) * {w}u + u32(ix)]".format(w=w)
+    if s.src != "f32":
+        load_x = f"f32({load_x})"
+    load_w = f"wts[wb + ky * {k}u + kx]"
+    if s.wts != "f32":
+        load_w = f"f32({load_w})"
+    out_expr = "max(acc, 0.0)" if s.relu else "acc"
+    if s.dst != "f32":
+        out_expr = f"{s.dst}({out_expr})"
+    code = "\n".join([
+        RUN,
+        f"@group(0) @binding(0) var<storage, read_write> dst: array<{s.dst}>;",
+        f"@group(0) @binding(1) var<storage, read> src0: array<{s.src}>;",
+        f"@group(0) @binding(2) var<storage, read> wts: array<{s.wts}>;",
+        "@group(0) @binding(3) var<storage, read> bias: array<f32>;",
+        f"@compute @workgroup_size({GATHER_THREADS})",
+        "fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {",
+        "  let tile = wid.z;",
+        "  if (tile >= run.count) { return; }",
+        f"  let i = (wid.y * {gx}u + wid.x) * {GATHER_THREADS}u + li;",
+        f"  if (i >= {elems}u) {{ return; }}",
+        f"  let ch = i / {plane}u;",
+        f"  let rem = i % {plane}u;",
+        f"  let y = i32(rem / {w}u);",
+        f"  let x = i32(rem % {w}u);",
+        f"  let base = tile * {elems}u + ch * {plane}u;",
+        f"  let wb = ch * {k * k}u;",
+        "  var acc = bias[ch];",
+        f"  for (var ky = 0u; ky < {k}u; ky++) {{",
+        f"    let iy = y + i32(ky) - {ph};",
+        f"    if (iy >= 0 && iy < {h}) {{",
+        f"      for (var kx = 0u; kx < {k}u; kx++) {{",
+        f"        let ix = x + i32(kx) - {pw};",
+        f"        if (ix >= 0 && ix < {w}) {{",
+        f"          acc = fma({load_w}, {load_x}, acc);",
+        "        }",
+        "      }",
+        "    }",
+        "  }",
+        f"  dst[tile * {elems}u + i] = {out_expr};",
+        "}", ""])
+    return code, [gx, gy, 1]
 
 
 @dataclass(frozen=True)

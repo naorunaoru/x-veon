@@ -1,11 +1,10 @@
 // Runs in headless Chrome: decodes a RAW with the app's own decoder, runs the app's neural
 // demosaic strategy over the whole frame and, on run 1, posts the visible linear RGB to the server.
 import { decodeRaw, initWasm, setDecodeWorkerFactory } from '@/pipeline/decode/raf-decoder';
-import { channelClips, makeChannelMasks } from '@/pipeline/preprocess/preprocessor';
+import { channelClips } from '@/pipeline/preprocess/preprocessor';
 import { models, type Precision } from '@/pipeline/inference';
 import { neuralNetStrategy } from '@/pipeline/demosaic/nn';
 import type { DemosaicInput } from '@/pipeline/demosaic';
-import { PATCH_SIZE } from '@/pipeline/constants';
 import { getDevice } from '@/gpu/device';
 
 setDecodeWorkerFactory(() => new Worker('./decode-worker.js', { type: 'module' }));
@@ -66,7 +65,7 @@ async function render(index: number, runs: number, precision?: Precision) {
     cfa: prepared.data, lut: prepared.lut, width: prepared.width, height: prepared.height,
     padTop: prepared.padTop, padLeft: prepared.padLeft, visibleWidth: width, visibleHeight: height,
     pattern: flattenPattern(pattern, period), period, cfaType,
-    masks: makeChannelMasks(PATCH_SIZE, pattern, period), clipNorm: channelClips(),
+    clipNorm: channelClips(),
   };
   const ms: number[] = [];
   for (let run = 0; run < runs; run++) {

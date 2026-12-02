@@ -4,14 +4,13 @@
 """
 Export one checkpoint version to ONNX for the app.
 
-    python export_onnx.py --version v7.0.0 [--cfa-type xtrans]
+    python export_onnx.py --version v8.0.0
     python export_onnx.py --checkpoint path/to/best.pt
 
-The app loads models by fixed keys, `{cfa}_w{base_width}_base` (see CHECKPOINT_POLICY.md),
-so exactly one version is exported at a time and it must be named. The manifest
-(models.json) is updated entry by entry: exporting one CFA type keeps the other's entry.
-Every file is checked against PyTorch before it replaces the one in place, and a file
-left in place because its checkpoint is unchanged is checked again.
+The app loads models by fixed keys, `{cfa}_w{base_width}_base` (e.g. `unified_w18_base`
+for unified v8 models; see CHECKPOINT_POLICY.md), so one version is exported at a time
+and must be named. Every exported file is verified against PyTorch before replacing any
+file in place, and an unchanged entry already on disk is re-verified before skipping.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +26,15 @@ import numpy as np
 import onnx
 import torch
 
-from cfa import CFA_REGISTRY, cfa_period, make_channel_masks, make_model_input
+from cfa import CFA_REGISTRY, make_channel_masks, make_model_input
 from checkpoint_registry import REGISTRY_FILENAME
-from model import ARCHITECTURE_TAG, XTransUNet
+from model import ARCHITECTURE_TAG, DEFAULT_BASE_WIDTH, SparseRGBUNet
 from nn_wgsl.cli import generate
+from splat import splat_raw_cfa_gather
 
 DEFAULT_OUTPUT_DIR = "shared/public/checkpoints"
 MANIFEST = "models.json"
+IN_CHANNELS = 7
 
 
 def _file_sha256(path: str) -> str:
@@ -48,7 +50,7 @@ def app_key(cfa_type: str, base_width: int) -> str:
     return f"{cfa_type}_w{base_width}_base"
 
 
-def load_model(ckpt: dict[str, Any], source: str) -> XTransUNet:
+def load_model(ckpt: dict[str, Any], source: str) -> SparseRGBUNet:
     """Build the model a checkpoint belongs to and load its weights strictly."""
     tag = ckpt.get("architecture_tag")
     if tag != ARCHITECTURE_TAG:
@@ -56,11 +58,12 @@ def load_model(ckpt: dict[str, Any], source: str) -> XTransUNet:
             f"{source} has architecture tag {tag} (version {ckpt.get('checkpoint_version')}); "
             f"this code builds {ARCHITECTURE_TAG} models and cannot load it."
         )
-    cfa_type = ckpt.get("cfa_type", "xtrans")
-    model = XTransUNet(
-        base_width=int(ckpt.get("base_width", 16)),
-        cfa_period=cfa_period(CFA_REGISTRY[cfa_type]),
-        stages=int(ckpt.get("stages", 2)),
+    model = SparseRGBUNet(
+        base_width=int(ckpt.get("base_width", DEFAULT_BASE_WIDTH)),
+        stages=int(ckpt.get("stages", 3)),
+        anchor_mode=str(ckpt.get("anchor_mode", "dir8")),
+        refine_head=bool(ckpt.get("refine_head", True)),
+        decomp_mode=str(ckpt.get("decomp_mode", "coh_gated")),
     )
     model.load_state_dict(ckpt["model"])  # strict: a mismatched layout must fail, not load partially
     model.eval()
@@ -71,9 +74,13 @@ def _metadata(ckpt: dict[str, Any]) -> dict[str, Any]:
     state = ckpt.get("model", {})
     return {
         "epoch": ckpt.get("epoch", 0),
-        "base_width": ckpt.get("base_width", 16),
-        "stages": ckpt.get("stages", 2),
-        "cfa_type": ckpt.get("cfa_type"),
+        "base_width": ckpt.get("base_width", DEFAULT_BASE_WIDTH),
+        "stages": ckpt.get("stages", 3),
+        "cfa_type": ckpt.get("cfa_type", "unified"),
+        "anchor_mode": ckpt.get("anchor_mode", "dir8"),
+        "refine_head": ckpt.get("refine_head", True),
+        "decomp_mode": ckpt.get("decomp_mode", "coh_gated"),
+        "in_channels": IN_CHANNELS,
         "checkpoint_version": ckpt.get("checkpoint_version"),
         "checkpoint_major": ckpt.get("checkpoint_major"),
         "architecture_tag": ckpt.get("architecture_tag"),
@@ -86,16 +93,19 @@ def export(checkpoint_path: str, output_path: str, patch_size: int = 288, opset:
     ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     model = load_model(ckpt, checkpoint_path)
 
-    dummy = torch.rand(1, 5, patch_size, patch_size)
-    torch.onnx.export(
-        model,
-        (dummy,),
-        output_path,
-        opset_version=opset,
-        input_names=["input"],
-        output_names=["output"],
-        dynamic_axes={"input": {0: "batch"}, "output": {0: "batch"}},
-    )
+    # Batch=2 dummy prevents torch.export from specializing batch=1 static reshape guards.
+    dummy = torch.rand(2, IN_CHANNELS, patch_size, patch_size)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*dynamic_axes.*")
+        torch.onnx.export(
+            model,
+            (dummy,),
+            output_path,
+            opset_version=opset,
+            input_names=["input"],
+            output_names=["output"],
+            dynamic_axes={"input": {0: "batch"}, "output": {0: "batch"}},
+        )
 
     # Inline the weights: ONNX Runtime Web cannot load external data files.
     onnx_model = onnx.load(output_path, load_external_data=True)
@@ -119,7 +129,7 @@ def _input_dims(onnx_path: str) -> list[list[int | str]]:
 
 
 def verify_tiles(patch_size: int) -> dict[str, torch.Tensor]:
-    """Mosaics [1, 1, P, P] that verify() sends through both models as one batch."""
+    """Mosaics [1, 1, P, P] that verify() sends through both models."""
     g = torch.Generator().manual_seed(0)
     p = patch_size
     clipped = torch.rand(1, 1, p, p, generator=g)                     # half above half the clip level
@@ -128,30 +138,42 @@ def verify_tiles(patch_size: int) -> dict[str, torch.Tensor]:
     return {
         "tile": torch.rand(1, 1, p, p, generator=g) * 0.2,
         "tile with clipped photosites": clipped,
-        "all-zero tile": torch.zeros(1, 1, p, p),                       # image-border padding in the app
+        "all-zero tile": torch.zeros(1, 1, p, p),                       # image-border padding
     }
 
 
 def verify(checkpoint_path: str, onnx_path: str, patch_size: int = 288) -> None:
-    """Compare PyTorch and ONNX on a batch of tiles like the app's, each on its own scale. Exits on a mismatch."""
+    """Compare PyTorch and ONNX on CA-splatted, clipped, zero-CA, and all-zero tiles. Exits on a mismatch."""
     import onnxruntime as ort
 
     ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     model = load_model(ckpt, checkpoint_path)
-    masks = make_channel_masks(patch_size, patch_size, CFA_REGISTRY[ckpt.get("cfa_type", "xtrans")])
-    session = ort.InferenceSession(onnx_path)
+    session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
     inputs = session.get_inputs()
-    if len(inputs) != 1 or list(inputs[0].shape)[1:] != [5, patch_size, patch_size]:
+    if len(inputs) != 1 or list(inputs[0].shape)[1:] != [IN_CHANNELS, patch_size, patch_size]:
         raise SystemExit(f"{onnx_path}: unexpected inputs {[(i.name, i.shape) for i in inputs]}")
 
-    tiles = verify_tiles(patch_size)
-    x = make_model_input(torch.cat(list(tiles.values())), masks)
+    p = patch_size
+    tiles = verify_tiles(p)
+    pat_x = torch.from_numpy(np.tile(CFA_REGISTRY["xtrans"], ((p + 5) // 6, (p + 5) // 6))[:p, :p]).long().unsqueeze(0)
+    pat_b = torch.from_numpy(np.tile(CFA_REGISTRY["bayer"], ((p + 1) // 2, (p + 1) // 2))[:p, :p]).long().unsqueeze(0)
+    dr = torch.full((1, 2, p, p), 1.35)
+    db = torch.full((1, 2, p, p), -1.10)
+    masks_x = make_channel_masks(p, p, CFA_REGISTRY["xtrans"])
+
+    named_inputs = {
+        "tile": make_model_input(tiles["tile"], masks_x),
+        "xtrans CA-splatted tile": splat_raw_cfa_gather(tiles["tile"], pat_x, dr, db),
+        "tile with clipped photosites": splat_raw_cfa_gather(tiles["tile with clipped photosites"], pat_b, -dr * 0.5, -db * 0.5),
+        "all-zero tile": torch.zeros(1, IN_CHANNELS, p, p),
+    }
+    x = torch.cat(list(named_inputs.values()), dim=0)
     with torch.no_grad():
         expected = model(x).numpy()
     got = session.run(None, {inputs[0].name: x.numpy()})[0]
     if got.shape != expected.shape:
-        raise SystemExit(f"{onnx_path}: output shape {got.shape} for a batch of {len(tiles)}, expected {expected.shape}")
-    for i, name in enumerate(tiles):
+        raise SystemExit(f"{onnx_path}: output shape {got.shape} for a batch of {len(named_inputs)}, expected {expected.shape}")
+    for i, name in enumerate(named_inputs):
         if not np.isfinite(got[i]).all():
             raise SystemExit(f"{onnx_path}: non-finite output for the {name}")
         max_diff = float(np.max(np.abs(expected[i] - got[i])))
@@ -164,13 +186,9 @@ def verify(checkpoint_path: str, onnx_path: str, patch_size: int = 288) -> None:
 
 def select(registry: dict[str, Any], *, version: str | None, cfa_type: str | None = None,
            status: str | None = None, slot: str = "best") -> list[tuple[str, str, dict[str, Any]]]:
-    """(app key, checkpoint path, registry entry) for the one named version, per CFA type.
-
-    The registry holds one entry per sensor type and version, with one width, and the key
-    names the sensor type: two selections cannot share a key.
-    """
+    """(app key, checkpoint path, registry entry) for the one named version, per CFA type."""
     if not version:
-        raise SystemExit("--version is required: name the one checkpoint version to export, e.g. v7.0.0")
+        raise SystemExit("--version is required: name the one checkpoint version to export, e.g. v8.0.0")
     selected: list[tuple[str, str, dict[str, Any]]] = []
     for sensor, versions in registry.items():
         if cfa_type and sensor != cfa_type:
@@ -182,7 +200,7 @@ def select(registry: dict[str, Any], *, version: str | None, cfa_type: str | Non
             entry = meta.get(status_name, {}).get(slot)
             if entry is None:
                 continue
-            key = app_key(sensor, int(meta.get("base_width", 16)))
+            key = app_key(sensor, int(meta.get("base_width", DEFAULT_BASE_WIDTH)))
             selected.append((key, entry["path"], {**entry, "registry_status": status_name}))
             break
     if not selected:
@@ -200,12 +218,7 @@ def _write_manifest(path: Path, manifest: dict[str, Any]) -> None:
 
 def export_entries(entries: list[tuple[str, str, dict[str, Any]]], out_dir: Path, *,
                    patch_size: int = 288, opset: int = 18, force: bool = False) -> dict[str, Any]:
-    """Export (app key, checkpoint path, registry entry) triples and merge them into the manifest.
-
-    The manifest is read first and only the exported keys are replaced. Each file is written
-    beside its target and verified there; only a verified file replaces the target, and only
-    then is its manifest entry updated. A failed verify leaves the previous file and entry.
-    """
+    """Export (app key, checkpoint path, registry entry) triples and merge them into the manifest."""
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = out_dir / MANIFEST
     manifest: dict[str, Any] = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
@@ -214,10 +227,9 @@ def export_entries(entries: list[tuple[str, str, dict[str, Any]]], out_dir: Path
         onnx_path = out_dir / f"{key}.onnx"
         sha = _file_sha256(ckpt_path)
         if not force and manifest.get(key, {}).get("source_sha256") == sha and onnx_path.exists():
-            # The checkpoint is unchanged, but the file in place must still be what it gives.
             print(f"--- {key}: up to date, checking {onnx_path.name}")
             dims = _input_dims(str(onnx_path))
-            if len(dims) == 1 and dims[0][1:2] == [5] and dims[0][2:] != [patch_size, patch_size]:
+            if len(dims) == 1 and dims[0][1:2] == [IN_CHANNELS] and dims[0][2:] != [patch_size, patch_size]:
                 raise SystemExit(f"{onnx_path} was exported at a different patch size ({dims[0][2]}x{dims[0][3]}, "
                                  f"this run uses {patch_size}); re-run with --force to replace it")
             verify(ckpt_path, str(onnx_path), patch_size)
@@ -266,7 +278,7 @@ def export_checkpoint(checkpoint_path: str, out_dir: Path, *, patch_size: int = 
                       opset: int = 18) -> dict[str, Any]:
     """Export one checkpoint file under the app key its CFA type and width give it."""
     ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    key = app_key(ckpt.get("cfa_type", "xtrans"), int(ckpt.get("base_width", 16)))
+    key = app_key(ckpt.get("cfa_type", "unified"), int(ckpt.get("base_width", DEFAULT_BASE_WIDTH)))
     return export_entries([(key, checkpoint_path, {})], out_dir, patch_size=patch_size, opset=opset,
                           force=True)
 
@@ -274,9 +286,10 @@ def export_checkpoint(checkpoint_path: str, out_dir: Path, *, patch_size: int = 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export one checkpoint version to ONNX for the app")
     parser.add_argument("--version", default=None,
-                        help="Checkpoint version to export from the registry, e.g. v7.0.0 (required unless --checkpoint)")
+                        help="Checkpoint version to export from the registry, e.g. v8.0.0 (required unless --checkpoint)")
     parser.add_argument("--checkpoint", default=None, help="Export this checkpoint file instead of a registry version")
-    parser.add_argument("--cfa-type", default=None, choices=["xtrans", "bayer"], help="Export only this sensor type")
+    parser.add_argument("--cfa-type", default=None, choices=["unified", "xtrans", "bayer"],
+                        help="Export only this sensor family")
     parser.add_argument("--status", default=None, choices=["stable", "beta"], help="Registry status (default: prefer stable)")
     parser.add_argument("--slot", default="best", choices=["best", "latest"], help="Which checkpoint slot to export")
     parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR, help="Folder holding the ONNX files and models.json")

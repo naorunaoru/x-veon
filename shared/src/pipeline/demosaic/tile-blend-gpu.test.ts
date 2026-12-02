@@ -1,15 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { buildCaRemapTable } from '@/lib/lens/raw-ca-correct';
 import { createGpuNNPipeline, blendWeights1d } from './tile-blend-gpu';
 import { generateTiles } from '../preprocess/preprocessor';
 import { PATCH_SIZE as NN_PATCH, OVERLAP as NN_OVERLAP } from '../constants';
-import type { ChannelMasks } from '../types';
-
-// jsdom has no real WebGPU, so these tests drive createGpuNNPipeline against a small
-// fake GPUDevice that just records every buffer it's asked to create. The compute
-// passes themselves are irrelevant here — what's under test is the pipeline's own
-// buffer-ownership bookkeeping: a partial-construction failure releases what was
-// already allocated, finalize() transfers its output without destroying it, and every
-// other buffer is released exactly once even if destroy() is called again afterward.
 
 class FakeBuffer {
   mapState: GPUBufferMapState = 'unmapped';
@@ -55,29 +48,29 @@ function makeFakeDevice(): { device: GPUDevice; buffers: FakeBuffer[]; state: Fa
   return { device, buffers, state };
 }
 
-function makeMasks(patchSize: number): ChannelMasks {
-  const n = patchSize * patchSize;
-  return { r: new Float32Array(n), g: new Float32Array(n), b: new Float32Array(n) };
-}
-
 const PATCH_SIZE = 8;
+const PATTERN = new Uint32Array([0, 1, 1, 2]);
 
 /** The CFA buffer handed to the pipeline (it takes ownership; not created through the device). */
 let cfaBuf: FakeBuffer;
 
 /** Three tiles, small enough to keep the fake buffer count easy to reason about. */
-function buildPipeline(device: GPUDevice) {
+function buildPipeline(device: GPUDevice, withCa = false) {
   cfaBuf = new FakeBuffer(PATCH_SIZE * PATCH_SIZE * 4, 0);
+  const caRemap = withCa
+    ? buildCaRemapTable({ caRed: () => 1.003, caBlue: () => 0.997 }, [4, 4], 6)
+    : null;
   return createGpuNNPipeline(
     device,
     cfaBuf as unknown as GPUBuffer, PATCH_SIZE, PATCH_SIZE,
-    makeMasks(PATCH_SIZE),
+    PATTERN, 2,
     [1, 1, 1],
     [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }],
     PATCH_SIZE, PATCH_SIZE,
     PATCH_SIZE, 2,
     1, 2,
     2,
+    caRemap,
   );
 }
 
@@ -88,27 +81,31 @@ describe('createGpuNNPipeline buffer lifecycle', () => {
     });
   });
 
-  it('allocates one tracked buffer per construction-time upload', () => {
-    const { device, buffers } = makeFakeDevice();
-    buildPipeline(device);
-    expect(buffers.length).toBe(8);
-    for (const b of [...buffers, cfaBuf]) expect(b.destroy).not.toHaveBeenCalled();
+  it('allocates one tracked buffer per construction-time upload with and without CA remap', () => {
+    for (const withCa of [false, true]) {
+      const { device, buffers } = makeFakeDevice();
+      buildPipeline(device, withCa);
+      expect(buffers.length).toBe(8);
+      for (const b of [...buffers, cfaBuf]) expect(b.destroy).not.toHaveBeenCalled();
+    }
   });
 
   it('releases already-created buffers, and the CFA it was given, when construction fails', () => {
     const { device, buffers, state } = makeFakeDevice();
     state.failAt = 5; // blendOutBuf: 4 buffers already created before this one throws
-    expect(() => buildPipeline(device)).toThrow(/allocation 5 failed/);
+    expect(() => buildPipeline(device, true)).toThrow(/allocation 5 failed/);
     expect(buffers.length).toBe(4);
     for (const b of [...buffers, cfaBuf]) expect(b.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('reuses one extract buffer per batch size', () => {
+  it('reuses one 7-channel extract buffer per batch size', () => {
     const { device, buffers } = makeFakeDevice();
     const gpu = buildPipeline(device);
-    const first = gpu.extractBatch(0, 2);
+    const first = gpu.extractBatch(0, 2) as unknown as FakeBuffer;
+    expect(first.size).toBe(2 * 7 * PATCH_SIZE * PATCH_SIZE * 4);
     expect(gpu.extractBatch(0, 2)).toBe(first);
-    const last = gpu.extractBatch(2, 1);
+    const last = gpu.extractBatch(2, 1) as unknown as FakeBuffer;
+    expect(last.size).toBe(1 * 7 * PATCH_SIZE * PATCH_SIZE * 4);
     expect(last).not.toBe(first);
     expect(gpu.extractBatch(2, 1)).toBe(last);
     expect(buffers.length).toBe(10);
@@ -128,8 +125,6 @@ describe('createGpuNNPipeline buffer lifecycle', () => {
       expect(b.destroy).toHaveBeenCalledTimes(b === blendOutBuf ? 0 : 1);
     }
 
-    // A later cleanup call (e.g. defensive teardown) must not double-free anything,
-    // and the transferred output must stay alive.
     gpu.destroy();
     for (const b of [...buffers, cfaBuf]) {
       expect(b.destroy).toHaveBeenCalledTimes(b === blendOutBuf ? 0 : 1);
@@ -145,7 +140,6 @@ describe('createGpuNNPipeline buffer lifecycle', () => {
     state.failSubmit = true;
     await expect(gpu.finalize()).rejects.toThrow('device lost');
 
-    // 8 constructor buffers + extractOut + finParamBuf
     expect(buffers.length).toBe(10);
     for (const b of [...buffers, cfaBuf]) expect(b.destroy).not.toHaveBeenCalled();
 
@@ -164,7 +158,6 @@ describe('blend weights', () => {
     const sum = new Float64Array(wPad);
     for (const x0 of new Set(tiles.map((t) => t.x))) for (let i = 0; i < NN_PATCH; i++) sum[x0 + i] += w[i];
     expect(Math.min(...sum.slice(0, 1000))).toBeGreaterThan(0);
-    // Where two tiles overlap, their ramps add up to exactly one.
     const stride = NN_PATCH - NN_OVERLAP;
     for (let i = 0; i < NN_OVERLAP; i++) expect(sum[stride + i]).toBeCloseTo(1, 6);
   });

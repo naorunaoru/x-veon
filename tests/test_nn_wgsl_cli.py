@@ -20,8 +20,8 @@ if str(REPO_ROOT) not in sys.path:
 from nn_wgsl import GENERATOR_VERSION  # noqa: E402
 from nn_wgsl.cli import generate  # noqa: E402
 
-SHIPPED = REPO_ROOT / "shared" / "public" / "checkpoints" / "xtrans_w16_base.onnx"
-KEY = "xtrans_w16_base"
+SHIPPED = REPO_ROOT / "shared" / "public" / "checkpoints" / "unified_w18_base.onnx"
+KEY = "unified_w18_base"
 
 
 def _verified(info: dict) -> dict:

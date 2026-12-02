@@ -1,4 +1,5 @@
 import type { DemosaicMethod } from '@/lib/types';
+import { correctRawCfaCpu } from '@/lib/lens/raw-ca-correct';
 import { normalizeRows } from '../preprocess/preprocessor';
 import type { DemosaicInput } from './strategy';
 
@@ -11,6 +12,7 @@ function bayerVariantForShift(dy: number, dx: number): string {
 }
 
 const STRIP_OVERLAP_FACTOR = 3; // 3 × CFA period, safe for 3-pass refinement + Markesteijn border
+const CA_CONTEXT_ROWS = 12;     // vertical context so ±8 px radial CA shifts match full-frame output
 const MAX_WORKERS = 8;
 const MIN_STRIP_HEIGHT = 128; // Don't split if strips would be smaller than this
 
@@ -75,14 +77,36 @@ export class DemosaicPool {
     }
 
     // Farm strips to workers in parallel
-    const results = await Promise.all(strips.map((strip, i) => this.runOne(
-      i,
-      normalizeRows(cfa, width, strip.startRow, strip.startRow + strip.stripHeight, pattern, period, lut),
-      width, strip.stripHeight, strip.stripDy, 0, algorithm, isBayer,
-    )));
+    const { padTop, padLeft, visibleWidth: visW, visibleHeight: visH, caRemap } = input;
+    const results = await Promise.all(strips.map((strip, i) => {
+      let stripFloats: Float32Array;
+      if (caRemap) {
+        const ctxStart = Math.max(0, strip.startRow - CA_CONTEXT_ROWS);
+        const ctxEnd = Math.min(height, strip.startRow + strip.stripHeight + CA_CONTEXT_ROWS);
+        const rawWithCtx = normalizeRows(cfa, width, ctxStart, ctxEnd, pattern, period, lut);
+        const localStart = strip.startRow - ctxStart;
+        const localEnd = localStart + strip.stripHeight;
+        const corrected = correctRawCfaCpu({
+          raw: rawWithCtx,
+          width,
+          height: ctxEnd - ctxStart,
+          pattern,
+          period,
+          padTop,
+          padLeft,
+          remap: caRemap,
+          stripStartRow: ctxStart,
+          outRowStart: localStart,
+          outRowEnd: localEnd,
+        });
+        stripFloats = corrected.slice(localStart * width, localEnd * width);
+      } else {
+        stripFloats = normalizeRows(cfa, width, strip.startRow, strip.startRow + strip.stripHeight, pattern, period, lut);
+      }
+      return this.runOne(i, stripFloats, width, strip.stripHeight, strip.stripDy, 0, algorithm, isBayer);
+    }));
 
     // Stitch: each strip's owned rows that fall in the visible area, planar → cropped HWC
-    const { padTop, padLeft, visibleWidth: visW, visibleHeight: visH } = input;
     const hwc = new Float32Array(visW * visH * 3);
     for (let i = 0; i < results.length; i++) {
       const strip = strips[i];

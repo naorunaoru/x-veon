@@ -104,7 +104,10 @@ function result(x: unknown): boolean {
     && optional(m, 'modelSize', v => oneOf(v, MODEL_SIZES)) && optional(m, 'modelIdentity', model)
     && optional(m, 'cfaType', cfa) && optional(m, 'modelNote', nullableString)
     && optional(m, 'fujiCorrection', v => record(v) && array(v.distortion, number) && array(v.ca, number) && array(v.vignetting, number)
-      && (v.centre === null || (array(v.centre, number) && v.centre.length === 2)));
+      && (v.centre === null || (array(v.centre, number) && v.centre.length === 2)))
+    && optional(m, 'autoCa', v => record(v) && array(v.red, number) && v.red.length === 7 && array(v.blue, number) && v.blue.length === 7
+      && count(v.inliersRed) && count(v.inliersBlue))
+    && optional(m, 'bakedCa', v => oneOf(v, ['measured', 'camera']));
 }
 function coefficients(x: unknown, required: string[], optionalNames: string[]): boolean {
   return record(x) && string(x.model) && fields(x, required, number) && optionalNames.every(k => optional(x, k, number));

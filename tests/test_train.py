@@ -22,10 +22,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from dataset_record import claim_destination, new_record  # noqa: E402
-from model import XTransUNet  # noqa: E402
+from model import SparseRGBUNet  # noqa: E402
 from train import build_schedule, load_weights, pick_resume_checkpoint  # noqa: E402
 
-MODULES = ["train.py", "model.py", "dataset.py", "dataset_record.py", "losses.py", "cfa.py",
+MODULES = ["train.py", "model.py", "splat.py", "dataset.py", "dataset_record.py", "losses.py", "cfa.py",
            "checkpoint_registry.py", "dashboard.py", "observer.py", "state_server.py", "state_client.py"]
 
 
@@ -58,16 +58,16 @@ class ResumeChoiceTest(unittest.TestCase):
 
 class LoadWeightsTest(unittest.TestCase):
     def test_a_checkpoint_of_this_layout_loads(self) -> None:
-        model = XTransUNet(base_width=16, cfa_period=2)
-        load_weights(model, {"model": XTransUNet(base_width=16, cfa_period=2).state_dict(),
-                             "architecture_tag": "v7"}, "x.pt")
+        model = SparseRGBUNet(base_width=12, stages=2)
+        load_weights(model, {"model": SparseRGBUNet(base_width=12, stages=2).state_dict(),
+                             "architecture_tag": "v8"}, "x.pt")
 
     def test_another_layout_is_refused_with_a_plain_message(self) -> None:
-        model = XTransUNet(base_width=16, cfa_period=2)
-        v6_like = {"model": {"enc1.block.0.weight": torch.zeros(16, 9, 7, 7)}, "architecture_tag": "v6",
-                   "checkpoint_version": "v6.1.4"}
-        three_stage = {"model": XTransUNet(base_width=16, cfa_period=2, stages=3).state_dict()}
-        for ckpt in (v6_like, three_stage, {"model": model.state_dict(), "architecture_tag": "v6"}):
+        model = SparseRGBUNet(base_width=12, stages=2)
+        v7_like = {"model": {"enc.0.weight": torch.zeros(44, 8, 3, 3)}, "architecture_tag": "v7",
+                   "checkpoint_version": "v7.1.0"}
+        three_stage = {"model": SparseRGBUNet(base_width=12, stages=3).state_dict()}
+        for ckpt in (v7_like, three_stage, {"model": model.state_dict(), "architecture_tag": "v7"}):
             with self.assertRaises(SystemExit) as ctx:
                 load_weights(model, ckpt, "old/best.pt")
             self.assertIn("old/best.pt is a checkpoint of another model layout", str(ctx.exception))
@@ -179,47 +179,41 @@ class TrainingRunTest(unittest.TestCase):
         self.assertFalse((out / "best.pt").exists())
 
     def test_two_epochs_then_continue(self) -> None:
-        claim_destination(str(self.data), new_record({"source": "synthetic"}, str(REPO_ROOT)))   # as the builder does, before any data
+        claim_destination(str(self.data), new_record({"source": "synthetic"}, str(REPO_ROOT)))
         self._images()
-        for cfa_type in ("bayer", "xtrans"):
-            with self.subTest(cfa_type=cfa_type):
-                out = Path(self.tmp) / f"out_{cfa_type}" / "v7.0.0"
-                r = self._run("--data-dir", str(self.data), "--cfa-type", cfa_type, "--epochs", "2",
-                              "--batch-size", "4", "--patch-size", "96", "--patches-per-image", "4",
-                              "--val-split", "0.34", "--base-width", "16", "--stages", "2",
-                              "--output-dir", str(out))
-                self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
-                ckpt = torch.load(out / "best.pt", map_location="cpu", weights_only=True)
-                self.assertEqual((ckpt["stages"], ckpt["architecture_tag"], ckpt["checkpoint_version"]),
-                                 (2, "v7", "v7.0.0"))
-                history = json.loads((out / "history.json").read_text())
-                self.assertEqual([h["epoch"] for h in history], [0, 1])
-                self.assertTrue(all(np.isfinite(h["val_psnr"]) and np.isfinite(h["train_psnr"]) for h in history))
-                config = json.loads((out / "config.json").read_text())
-                self.assertIn(str(self.data), config["datasets"])
-                self.assertIsNone(config["resume"])
-                saved_epoch = int(ckpt["epoch"])            # best.pt is the only checkpoint after two epochs
-                # A new run from these finished weights anneals from its own rate, not the old run's last one.
-                new = Path(self.tmp) / f"new_{cfa_type}" / "v7.0.0"
-                r = self._run("--from-checkpoint", str(out), "--output-dir", str(new), "--epochs", "2", "--lr", "5e-4")
-                self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
-                self.assertEqual(json.loads((new / "config.json").read_text())["resume"], str(out / "best.pt"))
-                first = torch.load(new / "best.pt", map_location="cpu", weights_only=True)   # saved after its first epoch
-                self.assertEqual(first["optimizer"]["param_groups"][0]["initial_lr"], 5e-4)
-                # history records the rate after each epoch's scheduler step: half the start after one of two epochs
-                self.assertAlmostEqual(json.loads((new / "history.json").read_text())[0]["lr"],
-                                       5e-4 * (1 + math.cos(math.pi / 2)) / 2, delta=1e-12)
-                # Continue the same run for one more epoch: it starts after the last saved epoch.
-                r = self._run("--from-checkpoint", str(out), "--epochs", "3")
-                self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
-                self.assertEqual(json.loads((out / "config.json").read_text())["resume"], str(out / "best.pt"))
-                continued = json.loads((out / "history.json").read_text())
-                self.assertEqual([h["epoch"] for h in continued], [0, 1, 2])
-                # Extending the finished run (2 to 3 epochs) does not raise the rate: recorded after each
-                # epoch's step, it ends at the end of the new schedule instead of climbing a second cosine.
-                self.assertLessEqual(continued[2]["lr"], continued[1]["lr"] + 1e-12)
-                # The epochs up to the saved one are carried over as they were, not trained again.
-                self.assertEqual(continued[:saved_epoch + 1], history[:saved_epoch + 1])
+        out = Path(self.tmp) / "out_unified" / "v8.0.0"
+        r = self._run("--data-dir", str(self.data), "--cfa-type", "unified", "--epochs", "2",
+                      "--batch-size", "4", "--patch-size", "96", "--patches-per-image", "2",
+                      "--val-split", "0.34", "--base-width", "12", "--stages", "2",
+                      "--checkpoint-version", "v8.0.0", "--output-dir", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        ckpt = torch.load(out / "best.pt", map_location="cpu", weights_only=True)
+        self.assertEqual((ckpt["stages"], ckpt["architecture_tag"], ckpt["checkpoint_version"]),
+                         (2, "v8", "v8.0.0"))
+        history = json.loads((out / "history.json").read_text())
+        self.assertEqual([h["epoch"] for h in history], [0, 1])
+        self.assertTrue(all(np.isfinite(h["val_psnr"]) and np.isfinite(h["train_psnr"]) for h in history))
+        config = json.loads((out / "config.json").read_text())
+        self.assertIn(str(self.data), config["datasets"])
+        self.assertIsNone(config["resume"])
+        saved_epoch = int(ckpt["epoch"])
+        # A new run from these finished weights anneals from its own rate, not the old run's last one.
+        new = Path(self.tmp) / "new_unified" / "v8.0.0"
+        r = self._run("--from-checkpoint", str(out), "--output-dir", str(new), "--epochs", "2", "--lr", "5e-4")
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertEqual(json.loads((new / "config.json").read_text())["resume"], str(out / "best.pt"))
+        first = torch.load(new / "best.pt", map_location="cpu", weights_only=True)
+        self.assertEqual(first["optimizer"]["param_groups"][0]["initial_lr"], 5e-4)
+        self.assertAlmostEqual(json.loads((new / "history.json").read_text())[0]["lr"],
+                               5e-4 * (1 + math.cos(math.pi / 2)) / 2, delta=1e-12)
+        # Continue the same run for one more epoch: it starts after the last saved epoch.
+        r = self._run("--from-checkpoint", str(out), "--epochs", "3")
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertEqual(json.loads((out / "config.json").read_text())["resume"], str(out / "best.pt"))
+        continued = json.loads((out / "history.json").read_text())
+        self.assertEqual([h["epoch"] for h in continued], [0, 1, 2])
+        self.assertLessEqual(continued[2]["lr"], continued[1]["lr"] + 1e-12)
+        self.assertEqual(continued[:saved_epoch + 1], history[:saved_epoch + 1])
 
 
 if __name__ == "__main__":

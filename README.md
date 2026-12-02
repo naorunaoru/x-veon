@@ -6,27 +6,25 @@ This project consists of two parts: first one is the neural net itself with a bu
 
 ## Neural network
 
-The demosaicing model is a small U-Net (`model.py`) with a 5-channel input: the raw CFA mosaic value, 3 binary masks marking which colour filter covers each pixel, and a clip-proximity channel (0 below half of the clip level, ramping to 1 at clipping). It outputs a full-colour 3-channel image in camera RGB, without white balance.
+The demosaicing model (`SparseRGBUNet` in `model.py`) is a unified CFA-decoupled network taking a 7-channel sub-pixel forward-splatted input (`[S_R, S_G, S_B, W_R, W_G, W_B, clip]` from `splat.py` / `tile-blend-gpu.ts`): three splatted sample sums, three continuous sample weights, and a clip-proximity channel (0 below half of the clip level, ramping to 1 at clipping). When lateral chromatic aberration curves are available (from raw CFA measurement or camera metadata), Red and Blue photosites are forward-splatted directly to their Green-aligned sub-pixel positions before entering the network; otherwise the splat reduces to exact integer-grid sparse samples. It outputs a full-colour 3-channel image in linear camera RGB, without white balance.
 
-The model divides the mosaic by its mean over the tile, so it sees every tile at the same brightness, and multiplies its output back at the end. Exposure therefore does not change the result, down to a tile mean of 1e-4 of the sensor's range.
+Exposure normalisation divides by the weighted tile sample mean and multiplies the output back at the end, keeping predictions exposure-equivariant down to `1e-4` of the sensor's range with zero normalisation layers.
 
-The input is then packed by space-to-depth, 3×3 for X-Trans and 2×2 for Bayer, so each channel holds one photosite position and every convolution sees a fixed layout. The S model works at two resolutions (1/3 and 1/6 for X-Trans, 1/2 and 1/4 for Bayer). A block is two 3×3 convolutions with ReLU; there are no normalisation layers. A 1×1 convolution and depth-to-space turn the result into a full-resolution correction.
+Inside `forward()`, reconstruction proceeds in two stages (`decomp_mode = "coh_gated"`): Stage 1 builds a parameter-free 8-direction pure-Green homogeneity anchor (`dir8`) and refines Green through an antialiased 3-stage U-Net (`1/2`, `1/4`, `1/8`, plus `1×` post-`PixelShuffle` refinement) with cross-channel R/B → G innovations gated by 4th-power local colour-ratio coherence; Stage 2 builds a Green-guided chroma anchor on Stage 1's neural Green and refines `(R, B)` at full resolution.
 
-That correction is added to a baseline in which each photosite's value sits in its own colour channel (`cfa × masks`), so the network only supplies the missing colours.
-
-The same code serves both 6×6 X-Trans and 2×2 Bayer patterns, with a separate model per sensor type. `CHECKPOINT_POLICY.md` describes checkpoint versions; the current family is `v7`. In `shared/public/checkpoints/models.json`, an entry exported from the current code carries a `checkpoint_version`; an entry without one is an older export that this `model.py` cannot load.
+A single unified checkpoint (`cfa_type = "unified"`) serves both 6×6 X-Trans and 2×2 Bayer sensors. `CHECKPOINT_POLICY.md` describes checkpoint versions; the current family is `v8` (`v8.0.0`).
 
 ## Training
 
-`train.py` trains with L1 between prediction and target after both are divided by the target patch's mean and passed through a power curve (γ = 1/2.2, with a small offset that keeps the slope at black finite). The S configuration adds one more term on the same encoded values: L1 between their magnitude spectra (weight 0.5), which does not care where fine texture sits but charges for texture that is missing, so faint detail is not averaged away. The encoding also gives the PSNR that is reported and that picks `best.pt`, so its values are not comparable with PSNR figures from earlier checkpoints.
+`train.py` synthesises 50/50 X-Trans and Bayer batches on the GPU (`BatchCASynthesizer` in `splat.py`) with radial lateral CA + sub-pixel forward splatting, uncompensated chromatic edge shifts, and fast-lens longitudinal CA, and trains with encoded L1 plus Hann-windowed `FFTMagnitudeLoss` (`0.1`) and 8-direction signed `DirectionalGradientLoss` (`0.25`). Validation pools `EncodedPSNR` deterministically across four suites (`xtrans_clean`, `bayer_clean`, `xtrans_ca`, `bayer_ca`).
 
-`configs/s_xtrans/config.json` and `configs/s_bayer/config.json` hold the S training configuration:
+`configs/s_unified/config.json` holds the S training configuration (`base_width = 18`):
 
 ```
-python train.py --from-checkpoint configs/s_xtrans --no-resume \
+python train.py --from-checkpoint configs/s_unified --no-resume \
     --data-dir <dataset>:1500 <dataset>:1500 \
-    --output-dir checkpoints/xtrans/v7.1.0 --cache-patches --cache-gb 40 --workers 4
-python export_onnx.py --version v7.1.0 --verify
+    --output-dir checkpoints/unified/v8.0.0 --cache-patches --cache-gb 38 --workers 4
+python export_onnx.py --version v8.0.0 --verify
 ```
 
 The export also writes the generated WGSL programs and their weights next to each `.onnx` (no GPU needed). Generated files are never committed unverified: before committing, on the Mac, run `python -m nn_wgsl verify --raw <an X-Trans raw> <a Bayer raw>`, which checks them against ONNX Runtime on CPU and records the `verified` blocks in `shared/public/checkpoints/models.json`. `python -m nn_wgsl generate` regenerates them from the committed `.onnx`.

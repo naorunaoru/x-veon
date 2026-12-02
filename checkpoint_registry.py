@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, cast
 
 REGISTRY_FILENAME = "checkpoint_registry.json"
+DEFAULT_BASE_WIDTH = 18
 
 
 _HISTORICAL_VERSION_RE = re.compile(
@@ -23,12 +24,9 @@ _HISTORICAL_VERSION_RE = re.compile(
 
 
 def _normalize_version(raw: str, *, base_width: int) -> str | None:
-    """Normalize historical or canonical checkpoint tags to the new scheme.
+    """Normalize historical or canonical checkpoint tags to the policy scheme.
 
-    Examples:
-      checkpoints_bayer_v6.1.4q -> v6.1.4
-      checkpoints_xtrans_v6.1.4h -> v6.1.4-w32
-      v6.1.5 -> v6.1.5
+    Default widths (18 for v8+, 16 for v6/v7) carry no width suffix; non-default widths use -wNN.
     """
     m = _HISTORICAL_VERSION_RE.search(raw)
     if not m:
@@ -41,8 +39,9 @@ def _normalize_version(raw: str, *, base_width: int) -> str | None:
     minor = int(m.group("minor") or 0)
     patch = int(m.group("patch") or 0)
     width = int(m.group("width") or base_width)
+    default_width = DEFAULT_BASE_WIDTH if major >= 8 else 16
     version = f"v{major}.{minor}.{patch}"
-    if width != 16:
+    if width != default_width:
         version += f"-w{width}"
     return version
 
@@ -52,7 +51,7 @@ def infer_checkpoint_version(config: dict[str, Any], ckpt_dir: Path) -> str | No
     version = config.get("checkpoint_version")
     if isinstance(version, str) and version:
         return version
-    return _normalize_version(ckpt_dir.name, base_width=int(config.get("base_width", 16)))
+    return _normalize_version(ckpt_dir.name, base_width=int(config.get("base_width", DEFAULT_BASE_WIDTH)))
 
 
 def _checkpoint_major(version: str) -> int | None:

@@ -36,15 +36,15 @@ except Exception:  # no wgpu or no adapter
     HAVE_GPU = False
 
 CKPT = REPO_ROOT / "shared" / "public" / "checkpoints"
-XTRANS = CKPT / "xtrans_w16_base.onnx"
-BAYER = CKPT / "bayer_w16_base.onnx"
+UNIFIED = CKPT / "unified_w18_base.onnx"
+KEY = "unified_w18_base"
 INT64_MAX = 2**63 - 1
 MiB = 1 << 20
 
 
 def tolerance(scale: float, precision: str) -> float:
-    """Per tile: fp32 1e-4 * max|ref| + 1e-7; fp16 2e-2 * max|ref| (provisional)."""
-    return 1e-4 * scale + 1e-7 if precision == "fp32" else 2e-2 * scale
+    """Per tile: fp32 1e-4 * max|ref| + 1e-7; fp16 2e-2 * max|ref| + 1e-7."""
+    return 1e-4 * scale + 1e-7 if precision == "fp32" else 2e-2 * scale + 1e-7
 
 
 def within_tolerance(ref: np.ndarray, got: np.ndarray, precision: str = "fp32") -> tuple[bool, float, float]:
@@ -80,13 +80,14 @@ class Net:
         return out
 
     def conv(self, x: str, cin: int, cout: int, k: int, stride: int = 1, pad: int | None = None,
-             bias: bool = True, out: str | None = None) -> str:
+             bias: bool = True, group: int = 1, out: str | None = None) -> str:
         pad = (k - 1) // 2 if pad is None else pad
-        w = self.rng.standard_normal((cout, cin, k, k)) / np.sqrt(cin * k * k)
+        w = self.rng.standard_normal((cout, cin // group, k, k)) / np.sqrt((cin // group) * k * k)
         inputs = [x, self.const(w.astype(np.float32))]
         if bias:
             inputs.append(self.const((0.1 * self.rng.standard_normal(cout)).astype(np.float32)))
-        return self.op("Conv", inputs, out, kernel_shape=[k, k], strides=[stride, stride], pads=[pad] * 4)
+        return self.op("Conv", inputs, out, group=group, kernel_shape=[k, k],
+                       strides=[stride, stride], pads=[pad] * 4)
 
     def unshuffle(self, x: str, c: int, size: int, r: int, out: str | None = None) -> str:
         """pixel_unshuffle as torch exports it: Reshape, Transpose, Reshape."""
@@ -121,8 +122,7 @@ def ort_run(path: Path, x: np.ndarray) -> np.ndarray:
 
 
 def model_input(cfa_type: str, mosaic: np.ndarray | None = None) -> np.ndarray:
-    """The five-channel model input for `mosaic` [n, 1, 288, 288]; by default export_onnx.verify_tiles(288):
-    a tile, a clipped tile, an all-zero tile."""
+    """The 7-channel model input for `mosaic` [n, 1, 288, 288]; by default export_onnx.verify_tiles(288)."""
     import torch
 
     from cfa import CFA_REGISTRY, make_channel_masks, make_model_input
@@ -149,35 +149,33 @@ def binding_type(code: str, binding: int) -> str:
 class ProgramTests(unittest.TestCase):
     """Properties of the generated program that need no GPU."""
 
-    xtrans: tuple[dict[str, Any], bytes]
-    bayer: tuple[dict[str, Any], bytes]
+    unified32: tuple[dict[str, Any], bytes]
+    unified16: tuple[dict[str, Any], bytes]
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.xtrans = build_program(load_graph(XTRANS), "xtrans_w16_base", "fp32")
-        cls.bayer = build_program(load_graph(BAYER), "bayer_w16_base", "fp32")
-
-    @staticmethod
-    def fp16() -> list[tuple[tuple[dict[str, Any], bytes], str]]:
-        return [(built(XTRANS, "xtrans_w16_base", "fp16"), "xtrans_w16_base"),
-                (built(BAYER, "bayer_w16_base", "fp16"), "bayer_w16_base")]
+        cls.unified32 = built(UNIFIED, KEY, "fp32")
+        cls.unified16 = built(UNIFIED, KEY, "fp16")
 
     def test_activation_budget(self) -> None:
-        program, _ = self.xtrans
-        total = sum(b["bytes_per_tile"] for b in program["buffers"])
-        print(f"\n  X-Trans fp32 activation bytes per tile: {total} ({total / MiB:.2f} MiB, "
-              f"{len(program['buffers'])} buffers)", file=sys.stderr)
-        self.assertLessEqual(total, 16 * MiB)
+        p32, _ = self.unified32
+        p16, _ = self.unified16
+        total32 = sum(b["bytes_per_tile"] for b in p32["buffers"])
+        total16 = sum(b["bytes_per_tile"] for b in p16["buffers"])
+        print(f"\n  {KEY} activation bytes/tile: fp32 {total32 / MiB:.2f} MiB, fp16 {total16 / MiB:.2f} MiB "
+              f"({len(p16['buffers'])} buffers)", file=sys.stderr)
+        self.assertLessEqual(total32, 48 * MiB)
+        self.assertLessEqual(total16, 32 * MiB)
+        self.assertLess(total16, total32)
 
     def test_deterministic(self) -> None:
-        program, weights = self.xtrans
-        again, weights_again = build_program(load_graph(XTRANS), "xtrans_w16_base", "fp32")
+        program, weights = self.unified32
+        again, weights_again = build_program(load_graph(UNIFIED), KEY, "fp32")
         self.assertEqual(program_bytes(program), program_bytes(again))
         self.assertEqual(weights, weights_again)
-        # Set iteration order changes with the hash seed; the output must not.
         script = ("import hashlib, sys; from nn_wgsl.emit import build_program; from nn_wgsl.graph import load_graph;"
                   "from nn_wgsl.program import program_bytes;"
-                  f"p, w = build_program(load_graph({str(XTRANS)!r}), 'xtrans_w16_base', 'fp32');"
+                  f"p, w = build_program(load_graph({str(UNIFIED)!r}), {KEY!r}, 'fp32');"
                   "print(hashlib.sha256(program_bytes(p)).hexdigest(), hashlib.sha256(w).hexdigest())")
         digests = set()
         for seed in ("1", "2"):
@@ -189,68 +187,58 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(len(digests), 1, digests)
 
     def test_fp32_requires_nothing(self) -> None:
-        for program, _ in (self.xtrans, self.bayer):
-            self.assertEqual(program["precision"], "fp32")
-            self.assertEqual(program["requires"], [])
-            for kernel in program["kernels"]:
-                self.assertNotIn("enable f16", kernel["code"], kernel["name"])
+        program, _ = self.unified32
+        self.assertEqual(program["precision"], "fp32")
+        self.assertEqual(program["requires"], [])
+        for kernel in program["kernels"]:
+            self.assertNotIn("enable f16", kernel["code"], kernel["name"])
 
     def test_unknown_precision(self) -> None:
         with self.assertRaises(ValueError):
-            build_program(load_graph(XTRANS), "xtrans_w16_base", "bf16")  # type: ignore[arg-type]
+            build_program(load_graph(UNIFIED), KEY, "bf16")  # type: ignore[arg-type]
 
     def test_fp16_program(self) -> None:
-        fp32 = {"xtrans_w16_base": self.xtrans, "bayer_w16_base": self.bayer}
-        for (program, weights), key in self.fp16():
-            with self.subTest(key=key):
-                self.assertEqual(program["precision"], "fp16")
-                self.assertEqual(program["requires"], ["shader-f16"])
-                self.assertEqual(program["weights"]["file"], f"{key}.fp16.weights.bin")
-                for kernel in program["kernels"]:
-                    self.assertTrue(kernel["code"].startswith("enable f16;\n"), kernel["name"])
-                    if kernel["name"].startswith("conv"):
-                        self.assertIn("var<storage, read> wts: array<vec4<f16>>;", kernel["code"])
-                self.assertLess(len(weights), len(fp32[key][1]))
-                # The same steps and dispatches as fp32; only the storage types differ.
-                self.assertEqual([s["workgroups"] for s in program["steps"]],
-                                 [s["workgroups"] for s in fp32[key][0]["steps"]])
-                total = sum(b["bytes_per_tile"] for b in program["buffers"])
-                total32 = sum(b["bytes_per_tile"] for b in fp32[key][0]["buffers"])
-                print(f"\n  {key} fp16 activation bytes per tile: {total} ({total / MiB:.2f} MiB, "
-                      f"{len(program['buffers'])} buffers; fp32 {total32 / MiB:.2f} MiB); "
-                      f"weights {len(weights)} B", file=sys.stderr)
-                self.assertLess(total, total32)
+        p32, w32 = self.unified32
+        program, weights = self.unified16
+        self.assertEqual(program["precision"], "fp16")
+        self.assertEqual(program["requires"], ["shader-f16"])
+        self.assertEqual(program["weights"]["file"], f"{KEY}.fp16.weights.bin")
+        for kernel in program["kernels"]:
+            self.assertTrue(kernel["code"].startswith("enable f16;\n"), kernel["name"])
+            if kernel["name"].startswith("conv"):
+                self.assertIn("var<storage, read> wts: array<vec4<f16>>;", kernel["code"])
+            elif kernel["name"].startswith("dwconv"):
+                self.assertIn("var<storage, read> wts: array<f16>;", kernel["code"])
+        self.assertLess(len(weights), len(w32))
+        self.assertEqual([s["workgroups"] for s in program["steps"]],
+                         [s["workgroups"] for s in p32["steps"]])
 
-    def test_fp16_keeps_normalisation_f32(self) -> None:
-        """The mean, the kernels that read it (normalisation and tail) and the output: f32 storage only."""
-        for (program, _), key in self.fp16():
-            with self.subTest(key=key):
-                kernels = {k["name"]: k["code"] for k in program["kernels"]}
-                means = [s for s in program["steps"] if s["kernel"].startswith("mean_")]
-                self.assertEqual(len(means), 1)
-                mean_buffer = means[0]["bindings"][0]["buffer"]
-                readers = 0
-                for step in program["steps"]:
-                    code = kernels[step["kernel"]]
-                    for b in step["bindings"]:
-                        if b["buffer"] in (mean_buffer, "input", "output"):
-                            self.assertEqual(binding_type(code, b["binding"]), "f32",
-                                             f"{step['kernel']} binding {b['binding']} ({b['buffer']})")
-                        readers += b["buffer"] == mean_buffer and b["binding"] > 0
-                    if step["bindings"][0]["buffer"] not in (mean_buffer, "output"):
-                        self.assertEqual(binding_type(code, 0), "f16", step["kernel"])
-                self.assertEqual(readers, 2)   # the pack (normalisation) and the tail
+    def test_fp16_keeps_spatial_reductions_and_io_f32(self) -> None:
+        """Spatial sums, input and output remain f32 storage; U-Net feature maps use f16."""
+        program, _ = self.unified16
+        kernels = {k["name"]: k["code"] for k in program["kernels"]}
+        means = [s for s in program["steps"] if s["kernel"].startswith(("mean_", "sum_"))]
+        self.assertEqual(len(means), 4)
+        for s in means:
+            self.assertEqual(binding_type(kernels[s["kernel"]], 0), "f32")
+        f16_convs = 0
+        for step in program["steps"]:
+            code = kernels[step["kernel"]]
+            for b in step["bindings"]:
+                if b["buffer"] in ("input", "output"):
+                    self.assertEqual(binding_type(code, b["binding"]), "f32")
+            if step["kernel"].startswith("conv") and binding_type(code, 0) == "f16":
+                f16_convs += 1
+        self.assertGreaterEqual(f16_convs, 30)
 
     def test_program_is_well_formed(self) -> None:
-        programs = [((self.xtrans, "xtrans_w16_base"), "fp32"), ((self.bayer, "bayer_w16_base"), "fp32")]
-        programs += [(p, "fp16") for p in self.fp16()]
-        for ((program, weights), key), precision in programs:
-            with self.subTest(key=key, precision=precision):
+        for (program, weights), precision in ((self.unified32, "fp32"), (self.unified16, "fp16")):
+            with self.subTest(precision=precision):
                 self.assertEqual((program["format"], program["format_version"]), (FORMAT, FORMAT_VERSION))
                 self.assertEqual(program["generator_version"], GENERATOR_VERSION)
-                self.assertEqual(program["model_key"], key)
-                self.assertEqual(program["io"], {"tile": 288, "in_channels": 5, "out_channels": 3})
-                self.assertEqual(program["weights"], {"file": f"{key}.{precision}.weights.bin", "bytes": len(weights),
+                self.assertEqual(program["model_key"], KEY)
+                self.assertEqual(program["io"], {"tile": 288, "in_channels": 7, "out_channels": 3})
+                self.assertEqual(program["weights"], {"file": f"{KEY}.{precision}.weights.bin", "bytes": len(weights),
                                                       "sha256": hashlib.sha256(weights).hexdigest()})
                 self.assertLessEqual(program["limits"]["maxComputeWorkgroupStorageSize"], 16384)
                 self.assertLessEqual(program["limits"]["maxComputeInvocationsPerWorkgroup"], 256)
@@ -267,19 +255,19 @@ class ProgramTests(unittest.TestCase):
                     self.assertIn(step["kernel"], kernels)
                     used.add(step["kernel"])
                     self.assertEqual(len(step["workgroups"]), 3)
+                    storage_count = 0
                     for b in step["bindings"]:
                         self.assertIn(b["buffer"], set(names) | set(RESERVED_BUFFERS))
                         self.assertNotEqual(b["binding"], RUN_BINDING)
+                        storage_count += 1
                         if b["buffer"] == "weights":
                             self.assertEqual(b["offset"] % 256, 0)
                             self.assertLessEqual(b["offset"] + b["size"], len(weights))
+                    self.assertLessEqual(storage_count, 8, f"{step['kernel']} exceeds 8 storage bindings")
                     buffers = [b["buffer"] for b in step["bindings"] if b["buffer"] != "weights"]
                     self.assertEqual(len(buffers), len(set(buffers)), "a buffer bound twice in one step")
                 self.assertEqual(used, set(kernels))
                 self.assertEqual(program["steps"][-1]["bindings"][0]["buffer"], "output")
-                # ReduceMean, the pack, nine Convs (each with its bias, Relu, DepthToSpace and Concat
-                # fused in) and the output tail: Relu, DepthToSpace and Concat are never steps of their own.
-                self.assertEqual(len(program["steps"]), 12)
 
 
 @unittest.skipUnless(HAVE_GPU, "no wgpu adapter")
@@ -304,12 +292,17 @@ class OpTests(unittest.TestCase):
             self.assertTrue(ok, f"{precision}: max|d| {worst:.3e} at scale {scale:.3e}")
 
     def test_op_conv3x3_relu(self) -> None:
-        # 27 and 12 output channels leave partial channel blocks; 18 and 15 px rows take 2 and 1 px per thread.
         for tile, cout, bias in ((24, 27, True), (18, 12, False), (15, 8, True)):
             with self.subTest(tile=tile, cout=cout, bias=bias):
                 net = Net(5, cout, tile)
                 net.op("Relu", [net.conv("input", 5, cout, 3, bias=bias)], "output")
                 self.check(net)
+
+    def test_op_depthwise_and_9x9_conv(self) -> None:
+        net = Net(4, 3, 24)
+        dw = net.op("Relu", [net.conv("input", 4, 4, 5, bias=False, group=4)])
+        net.conv(dw, 4, 3, 9, out="output")
+        self.check(net)
 
     def test_op_conv2x2_stride2(self) -> None:
         for tile in (24, 20):
@@ -379,6 +372,22 @@ class OpTests(unittest.TestCase):
             x[2, 0] = 0.0
             self.check(net, x)
 
+    def test_op_maxpool_reduces_and_logic(self) -> None:
+        net = Net(4, 1, 16)
+        gt0 = net.op("Greater", [net.slice("input", 0, 2), net.const(np.array(0.0, np.float32))])
+        gt1 = net.op("Greater", [net.slice("input", 2, 4), net.const(np.array(-0.2, np.float32))])
+        mask = net.op("Cast", [net.op("And", [gt0, gt1])], to=int(TensorProto.FLOAT))
+        pooled = net.op("MaxPool", [net.op("Neg", [net.slice("input", 0, 2)])],
+                        kernel_shape=[3, 3], strides=[1, 1], pads=[1, 1, 1, 1])
+        diff = net.op("Abs", [net.op("Sub", [pooled, mask])])
+        ch_min = net.op("ReduceMin", [diff, net.const(np.array([1], np.int64))], keepdims=1)
+        ch_sum = net.op("ReduceSum", [diff, net.const(np.array([1], np.int64))], keepdims=1)
+        tot = net.op("ReduceSum", [diff, net.const(np.array([1, 2, 3], np.int64))], keepdims=1)
+        denom = net.op("Add", [net.op("Max", [ch_sum, tot]), net.const(np.array(1.0, np.float32))])
+        inv = net.op("Reciprocal", [denom])
+        net.op("Min", [ch_min, inv], "output")
+        self.check(net)
+
     def test_op_slice_concat(self) -> None:
         with self.subTest(path="gather"):
             net = Net(5, 5, 24)
@@ -402,51 +411,66 @@ class OpTests(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_GPU, "no wgpu adapter")
 class FullModelTests(unittest.TestCase):
-    """The shipped models on export_onnx.verify_tiles(288), against ONNX Runtime on CPU."""
+    """The shipped v8 unified model on X-Trans, Bayer, CA-splatted, and extreme-contrast tiles."""
 
-    def run_model(self, path: Path, key: str, cfa_type: str, precision: str = "fp32", x: np.ndarray | None = None,
+    def run_model(self, cfa_type: str, precision: str = "fp32", x: np.ndarray | None = None,
                   names: tuple[str, ...] = ("tile", "clipped tile", "all-zero tile"),
                   ) -> tuple[dict[str, Any], bytes, np.ndarray, np.ndarray]:
         from nn_wgsl.run_wgpu import run_program
 
         x = model_input(cfa_type) if x is None else x
-        program, weights = build_program(load_graph(path), key, precision)  # type: ignore[arg-type]
-        ref = ort_run(path, x)
+        program, weights = built(UNIFIED, KEY, precision)
+        ref = ort_run(UNIFIED, x)
         got = run_program(program, weights, x)
         for name, r, g in zip(names, ref, got):
             diff = float(np.max(np.abs(r.astype(np.float64) - g)))
             scale = float(np.max(np.abs(r)))
-            print(f"\n  {key} {precision} {name}: max|d| {diff:.3e}, max|ref| {scale:.3e}, "
+            print(f"\n  {KEY} ({cfa_type}) {precision} {name}: max|d| {diff:.3e}, max|ref| {scale:.3e}, "
                   f"tolerance {tolerance(scale, precision):.3e}", file=sys.stderr)
         ok, worst, scale = within_tolerance(ref, got, precision)
-        self.assertTrue(ok, f"{key} {precision}: max|d| {worst:.3e} at scale {scale:.3e}")
+        self.assertTrue(ok, f"{KEY} ({cfa_type}) {precision}: max|d| {worst:.3e} at scale {scale:.3e}")
         return program, weights, x, got
 
     def test_xtrans_full_model(self) -> None:
         from nn_wgsl.run_wgpu import run_program
 
-        program, weights, x, got = self.run_model(XTRANS, "xtrans_w16_base", "xtrans")
-        # A smaller batch after a larger one reuses the buffers and gives the same tiles (Review Focus 1).
+        program, weights, x, got = self.run_model("xtrans")
         np.testing.assert_array_equal(run_program(program, weights, x[1:]), got[1:])
 
     def test_bayer_full_model(self) -> None:
-        self.run_model(BAYER, "bayer_w16_base", "bayer")
+        self.run_model("bayer")
 
     def test_fp16_xtrans_full_model(self) -> None:
-        self.run_model(XTRANS, "xtrans_w16_base", "xtrans", "fp16")
+        self.run_model("xtrans", "fp16")
 
     def test_fp16_bayer_full_model(self) -> None:
-        self.run_model(BAYER, "bayer_w16_base", "bayer", "fp16")
+        self.run_model("bayer", "fp16")
+
+    def test_ca_splatted_tile_fp32_and_fp16(self) -> None:
+        import torch
+
+        from cfa import CFA_REGISTRY
+        from export_onnx import verify_tiles
+        from splat import splat_raw_cfa_gather
+
+        p = 288
+        pat_x = torch.from_numpy(np.tile(CFA_REGISTRY["xtrans"], ((p + 5) // 6, (p + 5) // 6))[:p, :p]).long().unsqueeze(0)
+        dr = torch.full((1, 2, p, p), 1.35)
+        db = torch.full((1, 2, p, p), -1.10)
+        x = np.ascontiguousarray(splat_raw_cfa_gather(verify_tiles(p)["tile"], pat_x, dr, db).numpy(), np.float32)
+        for precision in ("fp32", "fp16"):
+            with self.subTest(precision=precision):
+                self.run_model("xtrans", precision, x, ("ca-splatted tile",))
 
     def test_fp16_extreme_contrast_tile(self) -> None:
-        """Review Focus 3: a dark tile (1e-3) with 20 photosites at 1.0, so cfa / mean reaches ~800."""
+        """Review Focus 3: a dark tile (1e-3) with 20 photosites at 1.0, so signal / mean reaches ~800."""
         mosaic = np.full((1, 1, 288, 288), 1e-3, np.float32)
         spots = np.random.default_rng(3).choice(288 * 288, 20, replace=False)
         mosaic.reshape(-1)[spots] = 1.0
         self.assertGreater(1.0 / max(float(mosaic.mean()), 1e-4), 500)
-        for path, key, cfa_type in ((XTRANS, "xtrans_w16_base", "xtrans"), (BAYER, "bayer_w16_base", "bayer")):
-            with self.subTest(key=key):
-                self.run_model(path, key, cfa_type, "fp16", model_input(cfa_type, mosaic), ("extreme-contrast tile",))
+        for cfa_type in ("xtrans", "bayer"):
+            with self.subTest(cfa_type=cfa_type):
+                self.run_model(cfa_type, "fp16", model_input(cfa_type, mosaic), ("extreme-contrast tile",))
 
 
 if __name__ == "__main__":

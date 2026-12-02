@@ -1,14 +1,16 @@
 import { decodeRaw, initWasm } from './decode/raf-decoder';
 import type { PreparedCfa, RawMeta } from './types';
-import { channelClips, makeChannelMasks } from './preprocess/preprocessor';
+import { channelClips, visibleRect } from './preprocess/preprocessor';
 import { models, type Precision } from './inference';
 import { strategyFor, destroyDemosaicPool, type DemosaicInput } from './demosaic';
 import { gpuPostprocess } from './postprocess/postprocess-gpu';
 import { buildResultMeta, postprocessInputs } from './result-meta';
-import { PATCH_SIZE } from './constants';
 import { getDevice } from '@/gpu/device';
-import type { DemosaicMethod, GpuImage, ModelSize, ProcessingResultMeta } from '@/lib/types';
+import type { BakedCaKind, DemosaicMethod, GpuImage, ModelSize, ProcessingResultMeta } from '@/lib/types';
 import { isMethodValidForCfa } from '@/lib/catalog';
+import { autoCaCurves } from '@/lib/lens/auto-ca';
+import { fujiCurves, fujiFrameCentre, parseFujiTables } from '@/lib/lens/fuji-tables';
+import { buildCaRemapTable, type CaRemapTable } from '@/lib/lens/raw-ca-correct';
 import type { PipelineContext, ProcessOptions } from './context';
 
 export type { PipelineContext, ProcessOptions } from './context';
@@ -73,6 +75,35 @@ export async function processRaw(
     console.log(`CFA: ${cfaType} (period=${period}, shift=dy${dy} dx${dx})`);
     console.log(`WP calibration: metadata=[${Array.from(raw.whiteLevels)}] calibrated=[${Array.from(prepared.whiteLevels)}] black=[${Array.from(raw.blackLevels)}]`);
 
+    // 8. Pre-demosaic lateral-CA alignment (Measured → Camera), leaving residual deltas for opendrt.wgsl
+    const wbRaw: readonly [number, number, number] = [
+      raw.wbCoeffs[0] / raw.wbCoeffs[1],
+      1.0,
+      raw.wbCoeffs[2] / raw.wbCoeffs[1],
+    ];
+    const autoCa = prepared.autoCa ?? null;
+    const fujiCentre = raw.fujiLens
+      ? fujiFrameCentre(raw.fujiLens.frame, raw.width, raw.height, visibleRect(raw.width, raw.height, raw.crops))
+      : null;
+    const fujiKnots = raw.fujiLens ? parseFujiTables(raw.fujiLens) : null;
+    const caCentre: [number, number] = fujiCentre ?? [visWidth / 2, visHeight / 2];
+    const caHalfDiag = fujiKnots && fujiKnots.halfDiagPx > 0
+      ? fujiKnots.halfDiagPx
+      : Math.hypot(visWidth, visHeight) / 2;
+
+    let bakedCa: BakedCaKind | undefined;
+    let caRemap: CaRemapTable | null = null;
+    if (options.bakeCa !== false) {
+      if (autoCa) {
+        caRemap = buildCaRemapTable(autoCaCurves(autoCa), caCentre, caHalfDiag, wbRaw);
+        if (caRemap) bakedCa = 'measured';
+      }
+      if (!caRemap && fujiKnots) {
+        caRemap = buildCaRemapTable(fujiCurves(fujiKnots), caCentre, caHalfDiag, wbRaw);
+        if (caRemap) bakedCa = 'camera';
+      }
+    }
+
     // 9. Demosaic through the strategy for the requested method
     const clipNorm = channelClips();
     const startTime = Date.now();
@@ -91,8 +122,8 @@ export async function processRaw(
       pattern: flattenPattern(pattern, period),
       period,
       cfaType,
-      masks: makeChannelMasks(PATCH_SIZE, pattern, period),
       clipNorm,
+      caRemap,
     };
     prepared = null;
     const demosaicStart = options.timings ? performance.now() : 0;
@@ -138,6 +169,8 @@ export async function processRaw(
       modelSize: method === 'neural-net' ? modelSize : undefined,
       modelIdentity: resolved?.model,
       modelNote: resolved?.note,
+      autoCa,
+      bakedCa,
     });
 
     const gpu: GpuImage = { texture: gpuResult.texture, width: visWidth, height: visHeight };

@@ -185,6 +185,7 @@ export function prepareCfa(raw: RawImage): PreparedCfa {
     cfa,
     whiteLevels,
     lut: normalizationLut(raw.blackLevels, whiteLevels),
+    autoCa: null,
   };
 }
 

@@ -190,14 +190,25 @@ class Evaluation:
 # Models
 # ---------------------------------------------------------------------------
 
+def _make_five_channel_input(mosaic: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
+    """Legacy v7 5-channel input (mosaic, 3 binary masks, clip) for cross-version comparison."""
+    if masks.dim() == 3:
+        masks = masks.unsqueeze(0)
+    masks = masks.to(dtype=mosaic.dtype, device=mosaic.device).expand(mosaic.shape[0], -1, -1, -1)
+    clip = (mosaic.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(0.0, 1.0)
+    return torch.cat([mosaic, masks, clip], dim=1)
+
+
 def load_predictor(path: str, masks: np.ndarray) -> tuple[Predictor, str]:
-    """Wrap an ONNX model. Returns (predictor, contract) with contract 'five-channel' or 'mosaic+wb'."""
+    """Wrap an ONNX model. Returns (predictor, contract) with 'seven-channel', 'five-channel', or 'mosaic+wb'."""
     import onnxruntime as ort
 
     session = ort.InferenceSession(path)
     inputs = session.get_inputs()
     masks_t = torch.from_numpy(masks)
-    if len(inputs) == 1 and inputs[0].shape[1] == 5:
+    if len(inputs) == 1 and inputs[0].shape[1] == 7:
+        contract = "seven-channel"
+    elif len(inputs) == 1 and inputs[0].shape[1] == 5:
         contract = "five-channel"
     elif len(inputs) == 2 and inputs[0].shape[1] == 1:
         contract = "mosaic+wb"
@@ -208,8 +219,10 @@ def load_predictor(path: str, masks: np.ndarray) -> tuple[Predictor, str]:
         mosaic = (np.clip(truth, None, 1.0) * masks).sum(axis=1, keepdims=True).astype(np.float32)
         out = []
         for i in range(0, len(mosaic), 8):
-            if contract == "five-channel":
+            if contract == "seven-channel":
                 feed = {inputs[0].name: make_model_input(torch.from_numpy(mosaic[i:i + 8]), masks_t).numpy()}
+            elif contract == "five-channel":
+                feed = {inputs[0].name: _make_five_channel_input(torch.from_numpy(mosaic[i:i + 8]), masks_t).numpy()}
             else:
                 feed = {inputs[0].name: mosaic[i:i + 8], inputs[1].name: camera_wb[i:i + 8].astype(np.float32)}
             out.append(session.run(None, feed)[0])

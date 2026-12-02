@@ -8,7 +8,12 @@ function fakeDevice(features: string[] = []): GPUDevice {
     createShaderModule: () => ({}),
     createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
     createBuffer: ({ size }: { size: number }) => ({ size, destroy() {} }),
-    queue: { writeBuffer() {} },
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+      finish: () => ({}),
+    }),
+    createBindGroup: () => ({}),
+    queue: { writeBuffer() {}, submit() {} },
   } as unknown as GPUDevice;
 }
 
@@ -21,7 +26,7 @@ function program(key: string, precision: 'fp32' | 'fp16') {
     precision,
     requires: precision === 'fp16' ? ['shader-f16'] : [],
     limits: {},
-    io: { tile: 288, in_channels: 5, out_channels: 3 },
+    io: { tile: 288, in_channels: 7, out_channels: 3 },
     weights: { file: `${key}.${precision}.weights.bin`, bytes: 8, sha256: '' },
     buffers: [],
     kernels: [{ name: 'k', code: '' }],
@@ -29,25 +34,25 @@ function program(key: string, precision: 'fp32' | 'fp16') {
   };
 }
 
-function entry(key: string, cfa_type: string) {
+function entry(key: string, cfa_type: string, base_width = 18) {
   const ref = (precision: string) => ({
     file: `${key}.${precision}.program.json`,
     sha256: '',
     weights: { file: `${key}.${precision}.weights.bin`, bytes: 8, sha256: '' },
   });
   return {
-    cfa_type, base_width: 16, source_sha256: key, file: `${key}.onnx`,
+    cfa_type, base_width, in_channels: 7, source_sha256: key, file: `${key}.onnx`,
     wgsl: { generator_version: '1.0.0', programs: { fp32: ref('fp32'), fp16: ref('fp16') } },
   };
 }
 
-const manifest = { xtrans_w16_base: entry('xtrans_w16_base', 'xtrans'), bayer_w16_base: entry('bayer_w16_base', 'bayer') };
+const manifest = { unified_w18_base: entry('unified_w18_base', 'unified', 18) };
 
 /** Serves models.json, each program file and each weights file under ./checkpoints. */
-function serve() {
+function serve(customManifest: Record<string, unknown> = manifest) {
   const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
     const name = url.replace('./checkpoints/', '');
-    if (name === 'models.json') return { ok: true, json: async () => manifest };
+    if (name === 'models.json') return { ok: true, json: async () => customManifest };
     const match = /^(.+)\.(fp32|fp16)\.(program\.json|weights\.bin)$/.exec(name);
     if (!match) return { ok: false, status: 404 };
     const [, key, precision, kind] = match;
@@ -59,7 +64,7 @@ function serve() {
   return fetch;
 }
 
-describe('model registry init', () => {
+describe('model registry init and unified v8 runner sharing', () => {
   beforeEach(() => {
     vi.stubGlobal('GPUBufferUsage', { STORAGE: 0x0080, COPY_DST: 0x0008, COPY_SRC: 0x0004, UNIFORM: 0x0040 });
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -78,52 +83,54 @@ describe('model registry init', () => {
     await expect(models.init('S', fakeDevice())).rejects.toThrow('The model list is empty.');
   });
 
-  it('loads the fp32 program and weights of each active model on a device without shader-f16', async () => {
+  it('loads unified_w18_base fp32 once for both xtrans and bayer on a device without shader-f16', async () => {
     const fetch = serve();
     const { models } = await import('./index');
     expect(models.backend).toBeNull();
     await models.init('S', fakeDevice());
     const urls = fetch.mock.calls.map(([url]) => url);
     expect(urls[0]).toBe('./checkpoints/models.json');
-    // Everything is revalidated: a stale manifest has no wgsl field, and the program and weights
-    // files keep their names across exports, so a cached one could pair with the other's new version.
     for (const [, init] of fetch.mock.calls) expect(init).toEqual({ cache: 'no-cache' });
+    // Unified checkpoint is downloaded once and shared across both sensor families
     expect(urls.slice(1).sort()).toEqual([
-      './checkpoints/bayer_w16_base.fp32.program.json',
-      './checkpoints/bayer_w16_base.fp32.weights.bin',
-      './checkpoints/xtrans_w16_base.fp32.program.json',
-      './checkpoints/xtrans_w16_base.fp32.weights.bin',
+      './checkpoints/unified_w18_base.fp32.program.json',
+      './checkpoints/unified_w18_base.fp32.weights.bin',
     ]);
     expect(models.backend).toBe('wgsl-fp32');
+    expect([...models.availableSizes('xtrans')]).toEqual(['S']);
+    expect([...models.availableSizes('bayer')]).toEqual(['S']);
+
+    const inBuf = {} as GPUBuffer;
+    const resX = await models.runBatchGpu('xtrans', inBuf, 4, 288);
+    const resB = await models.runBatchGpu('bayer', inBuf, 2, 288);
+    expect(resX.buffer).toBe(resB.buffer);
   });
 
-  it('defaults to the fp16 programs on a device with shader-f16', async () => {
+  it('defaults to the fp16 program on a device with shader-f16', async () => {
     const fetch = serve();
     const { models } = await import('./index');
     await models.init('S', fakeDevice(['shader-f16']));
     expect(fetch.mock.calls.map(([url]) => url).slice(1).sort()).toEqual([
-      './checkpoints/bayer_w16_base.fp16.program.json',
-      './checkpoints/bayer_w16_base.fp16.weights.bin',
-      './checkpoints/xtrans_w16_base.fp16.program.json',
-      './checkpoints/xtrans_w16_base.fp16.weights.bin',
+      './checkpoints/unified_w18_base.fp16.program.json',
+      './checkpoints/unified_w18_base.fp16.weights.bin',
     ]);
     expect(models.backend).toBe('wgsl-fp16');
   });
 
-  it('loads the fp16 programs when asked, on a device with shader-f16', async () => {
+  it('loads the fp16 program when asked, on a device with shader-f16', async () => {
     const fetch = serve();
     const { models } = await import('./index');
     await models.init('S', fakeDevice(['shader-f16']), { precision: 'fp16' });
-    expect(fetch.mock.calls.map(([url]) => url)).toContain('./checkpoints/xtrans_w16_base.fp16.program.json');
+    expect(fetch.mock.calls.map(([url]) => url)).toContain('./checkpoints/unified_w18_base.fp16.program.json');
     expect(models.backend).toBe('wgsl-fp16');
   });
 
-  it('loads the fp32 programs when asked, on a device with shader-f16', async () => {
+  it('loads the fp32 program when asked, on a device with shader-f16', async () => {
     const fetch = serve();
     const { models } = await import('./index');
     await models.init('S', fakeDevice(['shader-f16']), { precision: 'fp32' });
     const urls = fetch.mock.calls.map(([url]) => url).slice(1);
-    expect(urls).toContain('./checkpoints/xtrans_w16_base.fp32.program.json');
+    expect(urls).toContain('./checkpoints/unified_w18_base.fp32.program.json');
     expect(urls.some((url) => url.includes('.fp16.'))).toBe(false);
     expect(models.backend).toBe('wgsl-fp32');
   });

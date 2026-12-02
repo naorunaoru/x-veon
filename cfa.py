@@ -173,7 +173,7 @@ def detect_cfa_from_raw(raw_pattern: np.ndarray) -> tuple[str, np.ndarray]:
 
 
 def make_model_input(mosaic: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
-    """The five channels the model takes: mosaic, R/G/B masks, clip ratio.
+    """The seven channels the v8 model takes at zero CA shift: [S_R, S_G, S_B, W_R, W_G, W_B, clip].
 
     Args:
         mosaic: (B, 1, H, W) in raw units, 1.0 = the sensor's clip level.
@@ -186,4 +186,4 @@ def make_model_input(mosaic: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
         masks = masks.unsqueeze(0)
     masks = masks.to(dtype=mosaic.dtype, device=mosaic.device).expand(mosaic.shape[0], -1, -1, -1)
     clip = (mosaic.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(0.0, 1.0)
-    return torch.cat([mosaic, masks, clip], dim=1)
+    return torch.cat([mosaic * masks, masks, clip], dim=1)

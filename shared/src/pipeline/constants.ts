@@ -23,4 +23,4 @@ export const XYZ_TO_SRGB = [
 
 export const PATCH_SIZE = 288;
 export const OVERLAP = 24;
-export const TILE_BATCH = 32;
+export const TILE_BATCH = 8;

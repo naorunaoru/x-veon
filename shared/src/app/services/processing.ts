@@ -9,6 +9,7 @@ import { useAppStore } from '@/app/store';
 import { processRaw, type PipelineContext, type ProcessedImage } from '@/pipeline';
 import { needsProcessing, processingKey } from '@/app/store/photo';
 import { effectiveMethod } from '@/app/photo-edit';
+import { effectiveLensEdit } from '@/lib/lens/edit';
 import { getHost } from './host';
 import { matchLensFor } from './library';
 
@@ -59,8 +60,20 @@ export async function processFile(fileId: string): Promise<void> {
 
   try {
     const bytes = await getHost().library.readRaw(fileId);
+    const lensEdit = effectiveLensEdit(entry.edit);
+    const bakeCa = lensEdit.ca && lensEdit.source === 'auto';
 
-    const image = await processRaw(bytes, { method, modelSize, model, ...(entry.edit.demosaicMethod === null ? { resolveDefault: true } : {}) }, getPipeline());
+    const image = await processRaw(
+      bytes,
+      {
+        method,
+        modelSize,
+        model,
+        ...(!bakeCa ? { bakeCa: false } : {}),
+        ...(entry.edit.demosaicMethod === null ? { resolveDefault: true } : {}),
+      },
+      getPipeline(),
+    );
 
     if (runDiscarded || !useAppStore.getState().files.some((f) => f.id === fileId)) {
       image.dispose();

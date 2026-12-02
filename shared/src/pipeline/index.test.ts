@@ -28,6 +28,7 @@ vi.mock('./color-temperature', () => ({ estimateColorTemperature: m.estimateColo
 vi.mock('@/gpu/device', () => ({ getDevice: m.getDevice }));
 import { initPipeline, processRaw, type PipelineContext } from './index';
 import { prepareCfa } from './preprocess/preprocessor';
+import { XT3 } from '@/lib/lens/fuji-fixtures';
 import type { RawImage } from './types';
 const ctx = {
   device: { queue: { onSubmittedWorkDone: async () => {} } },
@@ -172,6 +173,45 @@ describe('processRaw camera lens tables', () => {
     const image = await processRaw(new ArrayBuffer(0), options, ctx);
     expect(image.meta.metadata.fujiCorrection).toBeUndefined();
     image.dispose();
+  });
+  it('bakes measured autoCa before camera CA, falls back to camera CA, and skips baking when bakeCa is false', async () => {
+    const validFuji = { ...XT3, frame: [] };
+    const autoCa = {
+      red: [0, 0.0002, 0.0004, 0.0006, 0.0008, 0.001, 0.0015] as const,
+      blue: [0, -0.0002, -0.0004, -0.0006, -0.0008, -0.001, -0.0015] as const,
+      inliersRed: 28,
+      inliersBlue: 30,
+    };
+
+    // 1. Measured autoCa takes precedence over camera CA
+    fixture({ fujiLens: validFuji });
+    const decoded1 = await m.decodeRaw();
+    decoded1.prepared.autoCa = autoCa;
+    m.decodeRaw.mockResolvedValueOnce(decoded1);
+    const imgMeasured = await processRaw(new ArrayBuffer(0), options, ctx);
+    expect(imgMeasured.meta.metadata.bakedCa).toBe('measured');
+    expect(imgMeasured.meta.metadata.autoCa).toEqual(autoCa);
+    expect(m.run.mock.calls.at(-1)![0].caRemap).not.toBeNull();
+    imgMeasured.dispose();
+
+    // 2. Falls back to camera CA when autoCa is null
+    fixture({ fujiLens: validFuji });
+    const imgCamera = await processRaw(new ArrayBuffer(0), options, ctx);
+    expect(imgCamera.meta.metadata.bakedCa).toBe('camera');
+    expect(imgCamera.meta.metadata.autoCa).toBeUndefined();
+    expect(m.run.mock.calls.at(-1)![0].caRemap).not.toBeNull();
+    imgCamera.dispose();
+
+    // 3. Skips raw-CFA CA alignment when bakeCa is false
+    fixture({ fujiLens: validFuji });
+    const decoded3 = await m.decodeRaw();
+    decoded3.prepared.autoCa = autoCa;
+    m.decodeRaw.mockResolvedValueOnce(decoded3);
+    const imgUnbaked = await processRaw(new ArrayBuffer(0), { ...options, bakeCa: false }, ctx);
+    expect(imgUnbaked.meta.metadata.bakedCa).toBeUndefined();
+    expect(imgUnbaked.meta.metadata.autoCa).toEqual(autoCa);
+    expect(m.run.mock.calls.at(-1)![0].caRemap).toBeNull();
+    imgUnbaked.dispose();
   });
 });
 it('initializes the engines on the shared device', async () => {

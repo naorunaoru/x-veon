@@ -21,6 +21,23 @@ describe('resolveLens', () => {
     expect(r.sources).toEqual({ distortion: 'camera', ca: 'camera', vignetting: 'lensfun' });
     expect(r.curves.vignetting!(1)).toBeCloseTo(1 / 0.7, 6); expect(r.manualLive).toBe(false);
   });
+  it('auto prefers measured CA over camera and lensfun, and ignores measured in manual or hand-picked modes', () => {
+    const measured = { caRed: () => 1.0015, caBlue: () => 0.9985 };
+    const r = resolveLens({ ...base, measured, camera: xt3, lensfun: profile, picked: null });
+    expect(r.sources).toEqual({ distortion: 'camera', ca: 'measured', vignetting: 'lensfun' });
+    expect(r.curves.caRed!(1)).toBeCloseTo(1.0015, 6);
+    expect(r.curves.caBlue!(1)).toBeCloseTo(0.9985, 6);
+    expect(r.manualLive).toBe(false);
+
+    const onlyMeasured = resolveLens({ ...base, measured, camera: null, lensfun: null, picked: null });
+    expect(onlyMeasured.sources).toEqual({ distortion: 'none', ca: 'measured', vignetting: 'none' });
+    expect(onlyMeasured.manualLive).toBe(false);
+
+    const hand = resolveLens({ ...base, edit: picked, measured, camera: xt3, lensfun: null, picked: profile });
+    expect(hand.sources.ca).toBe('none');
+    const man = resolveLens({ ...base, edit: { ...DEFAULT_LENS_EDIT, source: 'manual' }, measured, camera: xt3, lensfun: profile, picked: null });
+    expect(man.sources.ca).toBe('none'); expect(man.manualLive).toBe(true);
+  });
   it('auto with nothing goes manual-live with manual curves', () => {
     const r = resolveLens({ ...base, camera: null, lensfun: null, picked: null, edit: { ...DEFAULT_LENS_EDIT, manual: { ...DEFAULT_LENS_EDIT.manual, distortion: 10 } } });
     expect(r.sources).toEqual({ distortion: 'manual', ca: 'none', vignetting: 'none' }); expect(r.manualLive).toBe(true);
@@ -118,5 +135,23 @@ describe('lensStatus', () => {
     expect(status({ resolved: cam, exifLens: '' }).line).toBe('Camera');
     const none = resolveLens({ ...base, camera: null, lensfun: null, picked: null });
     expect(status({ resolved: none, exifLens: '' }).line).toBe('No profile');
+  });
+  it('formats Measured CA alone and mixed with Camera or Lensfun', () => {
+    const measured = { caRed: () => 1.001, caBlue: () => 0.999 };
+    const alone = resolveLens({ ...base, measured, camera: null, lensfun: null, picked: null });
+    expect(status({ resolved: alone })).toEqual({ line: `Measured CA · ${exif}`, detail: null });
+    expect(status({ resolved: alone, exifLens: '' })).toEqual({ line: 'Measured CA', detail: null });
+
+    const camMix = resolveLens({ ...base, measured, camera: xt3, lensfun: null, picked: null });
+    expect(status({ resolved: camMix })).toEqual({
+      line: 'Camera + Measured',
+      detail: 'Distortion: camera · CA: measured · Vignetting: none',
+    });
+
+    const threeMix = resolveLens({ ...base, measured, camera: xt3, lensfun: profile, picked: null });
+    expect(status({ resolved: threeMix, lensfunModel: exif })).toEqual({
+      line: 'Camera + Lensfun + Measured',
+      detail: 'Distortion: camera · CA: measured · Vignetting: lensfun',
+    });
   });
 });

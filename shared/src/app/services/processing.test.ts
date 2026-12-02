@@ -648,6 +648,26 @@ describe('processing service', () => {
       edit: { demosaicMethod: 'bilinear' },
     });
   });
+
+  it('passes bakeCa: false when CA correction is off or not in Auto mode', async () => {
+    processRaw.mockResolvedValue(fakeImage());
+    useAppStore.getState().setFileLens('a', { ca: false });
+    await processFile('a');
+    expect(processRaw).toHaveBeenLastCalledWith(
+      expect.any(ArrayBuffer),
+      expect.objectContaining({ bakeCa: false }),
+      ctx,
+    );
+
+    discardResult('a');
+    useAppStore.getState().setFileLens('a', { ca: true, source: 'manual' });
+    await processFile('a');
+    expect(processRaw).toHaveBeenLastCalledWith(
+      expect.any(ArrayBuffer),
+      expect.objectContaining({ bakeCa: false }),
+      ctx,
+    );
+  });
 });
 
 it.each(['ahd', 'ppg', 'mhc'] as const)('resolves %s against decoded Bayer data despite a stale X-Trans guess', async method => {

@@ -148,6 +148,17 @@ def pad_same_phase(a: np.ndarray, pad_top: int, pad_left: int, period: int) -> n
     return a[np.ix_(rows, cols)]
 
 
+def pad_same_phase_bottom_right(a: np.ndarray, h_pad: int, w_pad: int, period: int) -> np.ndarray:
+    """Extend bottom/right overhang to (h_pad, w_pad) repeating the nearest same-phase rows/columns."""
+    h, w = a.shape
+    if h_pad <= h and w_pad <= w:
+        return a[:h_pad, :w_pad]
+    last_y, last_x = h - 1, w - 1
+    rows = list(range(h)) + [max(0, last_y - ((period - ((y - last_y) % period)) % period)) for y in range(h, h_pad)]
+    cols = list(range(w)) + [max(0, last_x - ((period - ((x - last_x) % period)) % period)) for x in range(w, w_pad)]
+    return a[np.ix_(rows, cols)]
+
+
 def process_raw(raw_path: str, model: torch.nn.Module, device: str,
                 patch_size: int = 288, overlap: int = 48,
                 cfa_type: str | None = None,
@@ -209,11 +220,10 @@ def process_raw(raw_path: str, model: torch.nn.Module, device: str,
     if overlap == 0:
         h_pad = ((h_aligned + patch_size - 1) // patch_size) * patch_size
         w_pad = ((w_aligned + patch_size - 1) // patch_size) * patch_size
-        cfa_padded = np.zeros((h_pad, w_pad), dtype=np.float32)
-        cfa_padded[:h_aligned, :w_aligned] = cfa_norm
-        
+        cfa_padded = pad_same_phase_bottom_right(cfa_norm, h_pad, w_pad, period)
+
         output = np.zeros((3, h_pad, w_pad), dtype=np.float32)
-        
+
         with torch.no_grad():
             for y in range(0, h_pad, patch_size):
                 for x in range(0, w_pad, patch_size):
@@ -225,9 +235,8 @@ def process_raw(raw_path: str, model: torch.nn.Module, device: str,
         stride = patch_size - overlap
         h_pad = ((h_aligned - overlap + stride - 1) // stride) * stride + patch_size
         w_pad = ((w_aligned - overlap + stride - 1) // stride) * stride + patch_size
-        
-        cfa_padded = np.zeros((h_pad, w_pad), dtype=np.float32)
-        cfa_padded[:h_aligned, :w_aligned] = cfa_norm
+
+        cfa_padded = pad_same_phase_bottom_right(cfa_norm, h_pad, w_pad, period)
         
         # Ramps stay positive (a 0 at the tile edge left row/column 0 unweighted, i.e. black);
         # opposing ramps sum to 1. Matches blendWeights1d in the app.
@@ -328,7 +337,7 @@ def main():
     parser.add_argument("input")
     parser.add_argument("output", nargs="?")
     parser.add_argument("--batch", action="store_true")
-    parser.add_argument("--checkpoint", default="checkpoints_v4_ft/best.pt")
+    parser.add_argument("--checkpoint", default="checkpoints/unified/v8.0.0/best.pt")
     parser.add_argument("--patch-size", type=int, default=288)
     parser.add_argument("--overlap", type=int, default=48)
     parser.add_argument("--quality", type=int, default=90)

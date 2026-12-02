@@ -17,13 +17,11 @@ This policy applies to:
 
 The current supported checkpoint baseline is:
 
-- **`v7.1.0`**
+- **`v8.0.0`**
 
-`v7.1.0` adds the magnitude-spectrum term to the loss (a Minor change) and trains the S model without noise augmentation; `v7.0.0`, the first v7 recipe, loads and exports the same way.
+`v8` is the unified sub-pixel splatted family (`ARCHITECTURE_TAG = "v8"` in `model.py`). One unified `SparseRGBUNet` serves both 6×6 X-Trans and 2×2 Bayer sensors (`cfa_type = "unified"`) from a 7-channel sub-pixel forward-splatted input (`[S_R, S_G, S_B, W_R, W_G, W_B, clip]`), aligning lateral chromatic aberration directly during demosaicing via two-stage coherence-gated Green → Chroma reconstruction (`decomp_mode = "coh_gated"`, `anchor_mode = "dir8"`, `refine_head = true`, `stages = 3`).
 
-v7 is the packed family (`ARCHITECTURE_TAG = "v7"` in `model.py`). The model takes the app's five-channel input (mosaic, three colour masks, clip ratio), divides the mosaic by its mean over the tile and packs it by space-to-depth: 3×3 for X-Trans, 2×2 for Bayer. A checkpoint records `stages` (2 for the S model) next to `base_width`.
-
-All checkpoint families before major version 7 are **legacy / unsupported**: `train.py`, `export_onnx.py`, `infer_hdr.py` and `ui.py` refuse to load them. `v6.1.4` (mosaic plus white-balance input) stays on the `train-v6` branch.
+All checkpoint families before major version 8 are **legacy / unsupported**: `train.py`, `export_onnx.py`, `infer_hdr.py` and `ui.py` refuse to load them. `v7.1.0` stays in git history; `v6.1.4` stays on the `train-v6` branch.
 
 ## Versioning
 
@@ -108,22 +106,22 @@ If inference must change, the major version must change.
 
 ### Default width
 
-- **Base width 16 is the default model width.**
+- **Base width 18 is the default S model width in `v8`** (`c_g = 44, c_rb = 48`; `v6`/`v7` used 16).
 - Default-width checkpoints use **no width suffix**.
 
 Examples:
-- `v6.1.4`
-- `v6.1.5`
-- `v6.2.0`
+- `v8.0.0`
+- `v8.0.1`
+- `v8.1.0`
 
 ### Non-default widths
 
 Only add an explicit suffix when the width is not the default.
 
 Recommended format:
-- `v6.1.4-w32`
-- `v6.1.4-w64`
-- `v6.2.0-w8`
+- `v8.0.0-w12`
+- `v8.0.0-w32`
+- `v8.0.0-w64`
 
 This keeps the default path short while leaving room for alternate sizes.
 
@@ -243,13 +241,13 @@ Rules:
 ### Baseline
 
 The current baseline is:
-- `v7.1.0`
+- `v8.0.0`
 
 This is the reference compatible family for current work unless a new version is explicitly introduced.
 
 ### Legacy checkpoints
 
-Checkpoint lines before major version 7 are legacy.
+Checkpoint lines before major version 8 are legacy.
 
 Legacy checkpoints may still be useful for analysis or comparison, but they are not part of the supported forward-compatible family and should not be treated as drop-in alternatives.
 
@@ -325,7 +323,7 @@ X-veon checkpoint policy is:
 - **Major** = inference compatibility break
 - **Minor** = compatible training-objective/loss-family change
 - **Patch** = compatible tune / fine-tune / hyperparameter iteration
-- **base width 16 is the default** and uses no suffix
-- **non-default widths use explicit suffixes** like `-w32`
-- **`v7.1.0` is the current baseline**
-- pre-7 families are legacy unless explicitly revived
+- **base width 18 is the default S width in `v8`** and uses no suffix
+- **non-default widths use explicit suffixes** like `-w12` or `-w32`
+- **`v8.0.0` is the current baseline**
+- pre-8 families are legacy unless explicitly revived

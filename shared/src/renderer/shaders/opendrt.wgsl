@@ -583,8 +583,12 @@ fn lens_sample(uv: vec2f) -> vec4f {
 }
 
 // Each channel at its own source position offset by delta, alpha from green, times the vignetting gain.
+// When CA was already aligned pre-demosaic (uv_r == uv_g == uv_b), one sample serves all three channels.
 fn lens_fetch(s: LensSample, delta: vec2f) -> vec4f {
   let g = lens_sample(s.uv_g + delta);
+  if (all(s.uv_r == s.uv_g) && all(s.uv_b == s.uv_g)) {
+    return vec4f(g.rgb * s.gain, g.a);
+  }
   let rgb = vec3f(lens_sample(s.uv_r + delta).r, g.g, lens_sample(s.uv_b + delta).b);
   return vec4f(rgb * s.gain, g.a);
 }

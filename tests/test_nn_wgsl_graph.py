@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,15 +21,15 @@ if str(REPO_ROOT) not in sys.path:
 from nn_wgsl.graph import Graph, UnsupportedModel, load_graph  # noqa: E402
 
 CKPT = REPO_ROOT / "shared" / "public" / "checkpoints"
-XTRANS = CKPT / "xtrans_w16_base.onnx"
-BAYER = CKPT / "bayer_w16_base.onnx"
+UNIFIED = CKPT / "unified_w18_base.onnx"
 
 
-def _save(tmp: Path, nodes: list[onnx.NodeProto], inits: list[onnx.TensorProto], name: str) -> Path:
+def _save(tmp: Path, nodes: list[onnx.NodeProto], inits: list[onnx.TensorProto], name: str,
+          in_ch: int = 2, out_ch: int = 2) -> Path:
     graph = helper.make_graph(
         nodes, "g",
-        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["batch", 2, 8, 8])],
-        [helper.make_tensor_value_info("output", TensorProto.FLOAT, ["batch", 2, 8, 8])],
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["batch", in_ch, 8, 8])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, ["batch", out_ch, 8, 8])],
         inits,
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
@@ -38,44 +39,45 @@ def _save(tmp: Path, nodes: list[onnx.NodeProto], inits: list[onnx.TensorProto],
 
 
 class GraphTests(unittest.TestCase):
-    def test_xtrans_conv_shapes(self) -> None:
-        g = load_graph(XTRANS)
-        got = [g.initializers[n.inputs[1]].shape for n in g.nodes if n.op == "Conv"]
-        self.assertEqual(got, [(72, 45, 3, 3), (72, 72, 3, 3), (72, 72, 2, 2), (144, 72, 3, 3),
-                               (144, 144, 3, 3), (288, 144, 1, 1), (72, 144, 3, 3), (72, 72, 3, 3),
-                               (27, 72, 1, 1)])
-
-    def test_bayer_loads(self) -> None:
-        g = load_graph(BAYER)
-        first = next(n for n in g.nodes if n.op == "Conv")
-        self.assertEqual(g.initializers[first.inputs[1]].shape[1], 8)
-
-    def test_output_shape(self) -> None:
-        for p in (XTRANS, BAYER):
-            g = load_graph(p)
-            self.assertEqual(g.shapes["output"], (1, 3, 288, 288))
-            self.assertEqual((g.input, g.output), ("input", "output"))
+    def test_unified_v8_loads(self) -> None:
+        g = load_graph(UNIFIED)
+        convs = [n for n in g.nodes if n.op == "Conv"]
+        self.assertEqual(len(convs), 55)
+        self.assertEqual(g.shapes["input"], (1, 7, 288, 288))
+        self.assertEqual(g.shapes["output"], (1, 3, 288, 288))
+        self.assertEqual((g.input, g.output), ("input", "output"))
 
     def test_unknown_op_rejected(self) -> None:
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             p = _save(Path(d), [helper.make_node("Sigmoid", ["input"], ["output"])], [], "s.onnx")
             with self.assertRaises(UnsupportedModel) as cm:
                 load_graph(p)
             self.assertIn("Sigmoid", str(cm.exception))
 
-    def test_grouped_conv_rejected(self) -> None:
-        import tempfile
-        w = numpy_helper.from_array(np.zeros((2, 1, 1, 1), np.float32), "w")
+    def test_non_depthwise_grouped_conv_rejected(self) -> None:
+        w = numpy_helper.from_array(np.zeros((4, 2, 1, 1), np.float32), "w")
         with tempfile.TemporaryDirectory() as d:
             node = helper.make_node("Conv", ["input", "w"], ["output"], group=2, kernel_shape=[1, 1])
-            p = _save(Path(d), [node], [w], "c.onnx")
+            p = _save(Path(d), [node], [w], "c.onnx", in_ch=4, out_ch=4)
             with self.assertRaises(UnsupportedModel) as cm:
                 load_graph(p)
             self.assertIn("group", str(cm.exception))
 
+    def test_depthwise_and_9x9_conv_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            w_dw = numpy_helper.from_array(np.zeros((2, 1, 5, 5), np.float32), "w_dw")
+            n_dw = helper.make_node("Conv", ["input", "w_dw"], ["output"], group=2,
+                                    kernel_shape=[5, 5], pads=[2, 2, 2, 2])
+            g_dw = load_graph(_save(Path(d), [n_dw], [w_dw], "dw.onnx"))
+            self.assertEqual(g_dw.nodes[0].attrs["group"], 2)
+
+            w_9 = numpy_helper.from_array(np.zeros((2, 2, 9, 9), np.float32), "w_9")
+            n_9 = helper.make_node("Conv", ["input", "w_9"], ["output"],
+                                   kernel_shape=[9, 9], pads=[4, 4, 4, 4])
+            g_9 = load_graph(_save(Path(d), [n_9], [w_9], "k9.onnx"))
+            self.assertEqual(g_9.nodes[0].attrs["kernel_shape"], (9, 9))
+
     def test_small_input_shapes_follow_the_model(self) -> None:
-        import tempfile
         w = numpy_helper.from_array(np.zeros((2, 2, 3, 3), np.float32), "w")
         with tempfile.TemporaryDirectory() as d:
             node = helper.make_node("Conv", ["input", "w"], ["output"], kernel_shape=[3, 3], pads=[1, 1, 1, 1])
@@ -83,7 +85,6 @@ class GraphTests(unittest.TestCase):
             self.assertEqual(g.shapes["output"], (1, 2, 8, 8))
 
     def _load(self, node: onnx.NodeProto, **inits: np.ndarray) -> Graph:
-        import tempfile
         t = [numpy_helper.from_array(v, k) for k, v in inits.items()]
         with tempfile.TemporaryDirectory() as d:
             return load_graph(_save(Path(d), [node], t, "n.onnx"))
@@ -123,6 +124,8 @@ class GraphTests(unittest.TestCase):
             helper.make_node("Concat", ["input", "input"], ["output"], axis=2),
             helper.make_node("Relu", ["input"], ["output"], foo=1),
             helper.make_node("Clip", ["input"], ["output"], min=0.0),
+            helper.make_node("MaxPool", ["input"], ["output"], kernel_shape=[3, 3], pads=[0, 0, 0, 0]),
+            helper.make_node("Cast", ["input"], ["output"], to=int(TensorProto.INT64)),
         ]
         for node in bad:
             with self.subTest(op=node.op_type), self.assertRaises(UnsupportedModel):

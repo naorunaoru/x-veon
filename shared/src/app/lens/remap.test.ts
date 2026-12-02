@@ -49,6 +49,62 @@ describe('lensRemapForFile', () => {
     const remap = lensRemapForFile({ ...withResult({}), lensProfile: profile }, {})!;
     expect(remap.centre).toEqual([3192, 2091]); expect(remap.halfDiagPx).toBeCloseTo(Math.hypot(6384, 4182) / 2, 6);
   });
+  it('collapses post-demosaic CA to null when bakedCa matches the resolved Auto CA source', () => {
+    const autoCa = {
+      red: [0, 0.0002, 0.0004, 0.0006, 0.0008, 0.001, 0.0012] as const,
+      blue: [0, -0.0001, -0.0003, -0.0005, -0.0007, -0.0009, -0.0011] as const,
+      inliersRed: 30,
+      inliersBlue: 32,
+    };
+    // Bayer / non-Fuji file with only measured CA: zero post-demosaic remap needed in Auto + CA on
+    const measuredOnly = withResult({ autoCa, bakedCa: 'measured' });
+    expect(lensRemapForFile(measuredOnly, {})).toBeNull();
+
+    // With Fuji distortion + baked measured CA: distortion stays active, but mR === mG === mB everywhere
+    const fujiBaked = withResult({ fujiCorrection: { ...XT3, centre: [3126, 2093] }, autoCa, bakedCa: 'measured' });
+    const remap = lensRemapForFile(fujiBaked, {})!;
+    expect(remap).not.toBeNull();
+    for (let i = 0; i < remap.table.length; i += 4) {
+      expect(remap.table[i]).toBe(remap.table[i + 1]);
+      expect(remap.table[i + 2]).toBe(remap.table[i + 1]);
+    }
+  });
+  it('applies inverse or residual CA ratio live when toggling CA off or switching to Manual', () => {
+    const autoCa = {
+      red: [0, 0, 0, 0, 0, 0, 0.002] as const,
+      blue: [0, 0, 0, 0, 0, 0, -0.002] as const,
+      inliersRed: 25,
+      inliersBlue: 25,
+    };
+    const baked = withResult({ autoCa, bakedCa: 'measured' });
+
+    // Toggling CA off inverts the baked raw-CFA shift (1 / m_baked)
+    const caOff = lensRemapForFile({
+      ...baked,
+      edit: { ...baked.edit, lens: { ...DEFAULT_LENS_EDIT, ca: false } },
+    }, {})!;
+    expect(caOff).not.toBeNull();
+    const idxAt1 = Math.round((1.0 / 1.25) * 1023) * 4;
+    expect(caOff.table[idxAt1]).toBeCloseTo(1 / 1.002, 4);
+    expect(caOff.table[idxAt1 + 2]).toBeCloseTo(1 / 0.998, 4);
+
+    // Switching to Manual applies m_manual / m_baked
+    const halfDiag = Math.hypot(6384, 4182) / 2;
+    const manualFile = {
+      ...baked,
+      edit: {
+        ...baked.edit,
+        lens: {
+          ...DEFAULT_LENS_EDIT,
+          source: 'manual' as const,
+          manual: { ...DEFAULT_LENS_EDIT.manual, caRed: 3, caBlue: -3 },
+        },
+      },
+    };
+    const manualRemap = lensRemapForFile(manualFile, {})!;
+    expect(manualRemap.table[idxAt1]).toBeCloseTo((1 + 3 / halfDiag) / 1.002, 4);
+    expect(manualRemap.table[idxAt1 + 2]).toBeCloseTo((1 - 3 / halfDiag) / 0.998, 4);
+  });
 });
 
 describe('resolvedLensFor', () => {

@@ -1,4 +1,7 @@
+import type { AutoCaFit } from './lens/auto-ca';
+
 export type CfaType = 'xtrans' | 'bayer';
+export type BakedCaKind = 'measured' | 'camera';
 
 export type DemosaicMethod =
   | 'neural-net'
@@ -46,6 +49,10 @@ export interface ProcessingMetadata {
   cfaType?: CfaType;
   modelNote?: string | null;
   fujiCorrection?: FujiCorrectionMeta;
+  /** Global lateral CA measured directly from the raw mosaic at decode time (absent when low-confidence). */
+  autoCa?: AutoCaFit;
+  /** Which lateral-CA curve was already aligned on the raw CFA before demosaicing, if any. */
+  bakedCa?: BakedCaKind;
 }
 
 /** Lightweight export data stored in Zustand; pixel data lives in OPFS. */

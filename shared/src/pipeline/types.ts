@@ -1,4 +1,5 @@
 import type { CfaType } from '@/lib/types';
+import type { AutoCaFit } from '@/lib/lens/auto-ca';
 
 export interface RawImage {
   data: Uint16Array;
@@ -57,6 +58,8 @@ export interface PreparedCfa extends PaddedCfa {
   whiteLevels: Uint16Array;
   /** `lut[colour * NORM_LUT_SIZE + value]`: the normalised float32 value (see normalizationLut). */
   lut: Float32Array;
+  /** Lateral CA estimated from the raw mosaic in the decode worker, or null when low-confidence. */
+  autoCa?: AutoCaFit | null;
 }
 
 export interface CfaInfo {

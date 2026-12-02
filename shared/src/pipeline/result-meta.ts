@@ -2,8 +2,9 @@ import type { RawMeta } from './types';
 import { channelClips, visibleRect } from './preprocess/preprocessor';
 import { buildColorMatrix } from './postprocess/postprocessor';
 import { estimateColorTemperature } from './color-temperature';
+import type { AutoCaFit } from '@/lib/lens/auto-ca';
 import { fujiFrameCentre } from '@/lib/lens/fuji-tables';
-import type { CfaType, DemosaicMethod, ModelIdentity, ModelSize, ProcessingResultMeta } from '@/lib/types';
+import type { BakedCaKind, CfaType, DemosaicMethod, ModelIdentity, ModelSize, ProcessingResultMeta } from '@/lib/types';
 
 /** White balance (normalised to G = 1), WB-scaled clip thresholds and colour matrix for the GPU postprocess. */
 export function postprocessInputs(raw: RawMeta): {
@@ -31,6 +32,7 @@ export function buildResultMeta(
   demosaic: {
     method: DemosaicMethod; tileCount: number; inferenceTime: number; backend: string; cfaType: CfaType;
     modelSize?: ModelSize; modelIdentity?: ModelIdentity; modelNote?: string | null;
+    autoCa?: AutoCaFit | null; bakedCa?: BakedCaKind;
   },
 ): ProcessingResultMeta {
   const orientation = raw.orientation;
@@ -71,6 +73,8 @@ export function buildResultMeta(
             centre: fujiFrameCentre(raw.fujiLens.frame, raw.width, raw.height, visibleRect(raw.width, raw.height, raw.crops)),
           }
         : undefined,
+      ...(demosaic.autoCa ? { autoCa: demosaic.autoCa } : {}),
+      ...(demosaic.bakedCa ? { bakedCa: demosaic.bakedCa } : {}),
     },
   };
 }

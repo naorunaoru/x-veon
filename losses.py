@@ -82,23 +82,77 @@ class EncodedPSNR:
 class FFTMagnitudeLoss(nn.Module):
     """L1 between the magnitude spectra of encoded prediction and target, DC excluded.
 
-    Magnitude only: texture in a slightly different place costs nothing, texture that is
-    missing costs its energy, so the term pushes against flattening fine detail that the
-    L1 alone would average away. (train-v6's FFTLoss took the magnitude of the complex
-    difference, which keeps the phase and, like a pixel loss, favours blur where the
-    position of fine detail is uncertain.) The magnitude has a small floor under the square
-    root so a flat spectrum does not give NaN gradients.
+    When `hann_window=True`, multiplies by an RMS-normalised 2D Hann window before `rfft2`
+    to eliminate periodic patch-boundary wrap-around leakage on diagonal lines.
     """
 
+    def __init__(self, hann_window: bool = False) -> None:
+        super().__init__()
+        self.hann_window = hann_window
+        self._win_cache: dict[tuple[int, int, torch.device, torch.dtype], torch.Tensor] = {}
+
+    def _get_window(self, h: int, w: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        key = (h, w, device, dtype)
+        win = self._win_cache.get(key)
+        if win is None:
+            wy = torch.hann_window(h, periodic=False, device=device, dtype=torch.float32)
+            wx = torch.hann_window(w, periodic=False, device=device, dtype=torch.float32)
+            w2d = wy.unsqueeze(1) * wx.unsqueeze(0)
+            rms = torch.sqrt((w2d * w2d).mean().clamp(min=1e-12))
+            win = (w2d / rms).view(1, 1, h, w).to(dtype=dtype)
+            self._win_cache[key] = win
+        return win
+
     def forward(self, enc_pred: torch.Tensor, enc_target: torch.Tensor) -> torch.Tensor:
+        p32 = enc_pred.float()
+        t32 = enc_target.float()
+        if self.hann_window:
+            win = self._get_window(p32.shape[-2], p32.shape[-1], p32.device, p32.dtype)
+            p32 = p32 * win
+            t32 = t32 * win
+
         def magnitude(x: torch.Tensor) -> torch.Tensor:
-            f = torch.fft.rfft2(x.float(), norm="ortho")
+            f = torch.fft.rfft2(x, norm="ortho")
             return torch.sqrt(f.real ** 2 + f.imag ** 2 + 1e-12)
 
-        diff = (magnitude(enc_pred) - magnitude(enc_target)).abs()
+        diff = (magnitude(p32) - magnitude(t32)).abs()
         not_dc = torch.ones_like(diff[:1, :1])
         not_dc[..., 0, 0] = 0.0
         loss: torch.Tensor = (diff * not_dc).mean()
+        return loss
+
+
+class DirectionalGradientLoss(nn.Module):
+    """Phase-preserving multi-directional finite-difference L1 loss on encoded RGB.
+
+    Supervises signed spatial derivatives across 8 orientations:
+    cardinal (0, 90 deg), diagonal (45, 135 deg), and X-Trans knight's-move axes (26.6, 63.4, 116.6, 153.4 deg),
+    normalised by Euclidean step length so stairstep phase jogs along any diagonal pay a direct penalty.
+    """
+
+    DIRS: tuple[tuple[int, int, float], ...] = (
+        (0, 1, 1.0),
+        (1, 0, 1.0),
+        (1, 1, 1.0 / (2.0 ** 0.5)),
+        (-1, 1, 1.0 / (2.0 ** 0.5)),
+        (1, 2, 1.0 / (5.0 ** 0.5)),
+        (-1, 2, 1.0 / (5.0 ** 0.5)),
+        (2, 1, 1.0 / (5.0 ** 0.5)),
+        (-2, 1, 1.0 / (5.0 ** 0.5)),
+    )
+
+    def forward(self, enc_pred: torch.Tensor, enc_target: torch.Tensor) -> torch.Tensor:
+        err = enc_pred.float() - enc_target.float()
+        total = err.new_zeros(())
+        _, _, h, w = err.shape
+        for dy, dx, inv_len in self.DIRS:
+            y0 = max(0, -dy)
+            y1 = h - max(0, dy)
+            x0 = max(0, -dx)
+            x1 = w - max(0, dx)
+            diff = (err[:, :, y0 + dy : y1 + dy, x0 + dx : x1 + dx] - err[:, :, y0:y1, x0:x1]).abs() * inv_len
+            total = total + diff.mean()
+        loss: torch.Tensor = total * (1.0 / len(self.DIRS))
         return loss
 
 
@@ -112,15 +166,8 @@ class ColorBiasLoss(nn.Module):
 
 
 class DemosaicLoss(nn.Module):
-    """L1 (or Huber) between encoded prediction and encoded target, plus an optional
-    magnitude-spectrum term on the same encoded values.
-
-    Options:
-    - recon_only: score only the values the CFA did not sample, plus
-      known_pixel_weight times the loss on the sampled ones.
-    - color_bias_weight: mean colour shift penalty on un-encoded values (off by default).
-    - fft_weight: FFTMagnitudeLoss on the encoded values of the whole patch (off by default;
-      the S configuration uses 0.5).
+    """L1 (or Huber) between encoded prediction and encoded target, plus optional
+    magnitude-spectrum and 8-direction phase-preserving gradient terms on the same encoded values.
     """
 
     def __init__(
@@ -132,6 +179,8 @@ class DemosaicLoss(nn.Module):
         recon_only: bool = False,
         known_pixel_weight: float = 0.1,
         fft_weight: float = 0.0,
+        fft_hann: bool = False,
+        grad_weight: float = 0.0,
     ) -> None:
         super().__init__()
         self.l1_weight = l1_weight
@@ -142,7 +191,10 @@ class DemosaicLoss(nn.Module):
         self.known_pixel_weight = known_pixel_weight
         self.color_bias = ColorBiasLoss() if color_bias_weight > 0 else None
         self.fft_weight = fft_weight
-        self.fft = FFTMagnitudeLoss() if fft_weight > 0 else None
+        self.fft_hann = fft_hann
+        self.fft = FFTMagnitudeLoss(hann_window=fft_hann) if fft_weight > 0 else None
+        self.grad_weight = grad_weight
+        self.grad = DirectionalGradientLoss() if grad_weight > 0 else None
 
     def _elementwise(self, enc_pred: torch.Tensor, enc_target: torch.Tensor) -> torch.Tensor:
         if self.use_huber:
@@ -175,6 +227,10 @@ class DemosaicLoss(nn.Module):
             fft = self.fft(enc_pred, enc_target)
             components["fft"] = fft.detach()
             total = total + self.fft_weight * fft
+        if self.grad is not None:
+            grad = self.grad(enc_pred, enc_target)
+            components["grad8"] = grad.detach()
+            total = total + self.grad_weight * grad
         if self.color_bias is not None:
             cb = self.color_bias(pred.float(), target.float())
             components["color_bias"] = cb.detach()

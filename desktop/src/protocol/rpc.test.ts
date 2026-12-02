@@ -86,6 +86,15 @@ describe('versioned process protocol', () => {
     expect(isPortRequest(withCorrection({ distortion: [1], ca: [], vignetting: [], centre: null }))).toBe(true);
     expect(isPortRequest(withCorrection({ distortion: 'x' }))).toBe(false);
   });
+  it('accepts autoCa and bakedCa in result metadata and rejects malformed ones', () => {
+    const withMeta = (extra: Record<string, unknown>) => ({ ...examples[1][1], facts: { ...p.facts, resultMeta: { ...p.facts.resultMeta!, metadata: { ...p.facts.resultMeta!.metadata, ...extra } } } });
+    const validAutoCa = { red: [0, 0, 0, 0, 0, 0, 0.001], blue: [0, 0, 0, 0, 0, 0, -0.001], inliersRed: 24, inliersBlue: 26 };
+    expect(isPortRequest(withMeta({ autoCa: validAutoCa, bakedCa: 'measured' }))).toBe(true);
+    expect(isPortRequest(withMeta({ bakedCa: 'camera' }))).toBe(true);
+    expect(isPortRequest(withMeta({ bakedCa: 'lensfun' }))).toBe(false);
+    expect(isPortRequest(withMeta({ autoCa: { ...validAutoCa, red: [0, 0, 0] } }))).toBe(false);
+    expect(isPortRequest(withMeta({ autoCa: { ...validAutoCa, inliersRed: -1 } }))).toBe(false);
+  });
 });
 
 describe('structured-cloned sparse arrays', () => {
